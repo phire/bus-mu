@@ -92,6 +92,7 @@ pub trait Instance: Send {
         &mut self,
         control_rx: &mut Receiver<ControlMessage>,
         update: Sender<UpdateMessage>,
+        cycle_limit: u64,
     ) -> Result<(), anyhow::Error>;
 
     fn as_any(&mut self) -> &mut dyn std::any::Any;
@@ -116,7 +117,7 @@ pub enum Status {
 pub struct ThreadAdapter {
     instance: Option<Box<dyn Instance>>,
     tx_control: Sender<ControlMessage>,
-    tx_instance: Sender<Box<dyn Instance>>,
+    tx_instance: Sender<(Box<dyn Instance>, u64)>,
     join: Option<std::thread::JoinHandle<Result<(), anyhow::Error>>>,
 }
 
@@ -129,7 +130,6 @@ impl ThreadUpdates {
     pub async fn recv_update(&mut self) -> Result<(), anyhow::Error> {
         match self.rx_update.recv().await {
             Some(UpdateMessage::Paused(instance)) => {
-                println!("Received paused update from thread.");
                 self.adapter.borrow_mut().instance = Some(instance);
             }
             Some(UpdateMessage::Error(err, instance)) => {
@@ -150,7 +150,7 @@ impl ThreadAdapter {
         // Create all our channels
         let (tx_control, rx_control) = channel::<ControlMessage>(1);
         let (tx_update, rx_update) = channel::<UpdateMessage>(1);
-        let (tx_instance, rx_instance) = channel::<Box<dyn Instance>>(1);
+        let (tx_instance, rx_instance) = channel::<(Box<dyn Instance>, u64)>(1);
 
         // Spawn the thread now.
         let join = std::thread::spawn(move || {
@@ -173,18 +173,18 @@ impl ThreadAdapter {
     }
 
     fn thread_main<'b>(
-        mut rx_instance: Receiver<Box<dyn Instance>>,
+        mut rx_instance: Receiver<(Box<dyn Instance>, u64)>,
         mut rx_control: Receiver<ControlMessage>,
         tx_update: Sender<UpdateMessage>,
     ) -> Result<(), anyhow::Error> {
         // We don't want to pay the overhead of starting a thread every time we unpause.
         // Instead, we transfer the instance to and from the thread main loop as needed
         loop {
-            let mut instance = rx_instance.blocking_recv()
+            let (mut instance, limit) = rx_instance.blocking_recv()
                 .ok_or_else(|| anyhow::anyhow!("Channel closed"))?;
 
             tx_update.blocking_send(UpdateMessage::Running).map_err(|_| anyhow::anyhow!("Channel closed"))?;
-            let result = instance.run(&mut rx_control, tx_update.clone());
+            let result = instance.run(&mut rx_control, tx_update.clone(), limit);
 
             match result {
                 Ok(_) => {
@@ -214,11 +214,11 @@ impl ThreadAdapter {
 
 
 impl ThreadAdapter {
-    pub fn start(&mut self) -> Result<(), anyhow::Error> {
+    pub fn start(&mut self, limit: u64) -> Result<(), anyhow::Error> {
         match self.instance.take() {
             Some(instance) => self
                 .tx_instance
-                .try_send(instance)
+                .try_send((instance, limit))
                 .map_err(|_| anyhow::anyhow!("Channel closed")),
             None => anyhow::bail!("invalid instance state"),
         }

@@ -231,6 +231,7 @@ pub fn Emu(zoom: f64, scroll: (f64, f64)) -> Element {
 
     let i2 = instance.clone();
     let i3 = instance.clone();
+    let i4 = instance.clone();
 
     rsx! {
         if matches!(*status.read(), common::Status::Paused) {
@@ -238,11 +239,16 @@ pub fn Emu(zoom: f64, scroll: (f64, f64)) -> Element {
                 r#type: "button",
                 value: "continue",
                 onclick: move |_| {
-                    println!("Starting instance...");
-                    let _ = instance.borrow_mut().start();
+                    let _ = instance.borrow_mut().start(0);
                 },
             }
-            input { r#type: "button", value: "step" }
+            input {
+                r#type: "button",
+                value: "step",
+                onclick: move |_| {
+                    let _ = i4.borrow_mut().start(1);
+                },
+            }
         } else {
             input {
                 r#type: "button",

@@ -44,5 +44,5 @@ fn run_no_ui(core: &dyn common::EmulationCore, config: Arc<dyn Any>, _opts: Glob
     let (_tx_control, mut rx_control) = mpsc::channel::<common::ControlMessage>(1);
     let (tx_update, _rx_update) = mpsc::channel::<common::UpdateMessage>(1);
 
-    instance.run(&mut rx_control, tx_update)
+    instance.run(&mut rx_control, tx_update, 0)
 }

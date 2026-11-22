@@ -55,6 +55,7 @@ pub fn derive_named(input: TokenStream) -> TokenStream {
     let storage_type = quote::format_ident!("{}Storage", ident);
     let storage_type_inner = quote::format_ident!("{}StorageInner", ident);
     let config_obj = quote::format_ident!("config");
+    let terminal_actor = quote::format_ident!("TerminalActor");
 
     let base = &named_enum.base[0];
     let config = &named_enum.config[0];
@@ -83,16 +84,16 @@ pub fn derive_named(input: TokenStream) -> TokenStream {
             assert!(terminal.is_none());
             terminal = Some(name.clone());
             size_patterns.push(quote! {
-                #ident::#name => core::mem::size_of::<()>(),
+                #ident::#name => core::mem::size_of::<#terminal_actor>(),
             });
             storage_patterns.push(quote! {
-                #lower_name: #base<#ident, ()>,
+                #lower_name: #base<#ident, #terminal_actor>,
             });
             storage_new.push(quote! {
-                #lower_name: <#base<#ident, ()>>::with(#config_obj)?,
+                #lower_name: <#base<#ident, #terminal_actor>>::with(#config_obj)?,
             });
             impls.push(quote! {
-                impl actor_framework::Named<#ident> for () {
+                impl actor_framework::Named<#ident> for #terminal_actor {
                     #[inline(always)] fn name() -> #ident { #ident::#name }
                     #[inline(always)] fn dyn_name(&self) -> #ident { #ident::#name }
                     #[inline(always)]
@@ -149,6 +150,7 @@ pub fn derive_named(input: TokenStream) -> TokenStream {
         impl actor_framework::MakeNamed for #ident {
             const COUNT: usize = #count;
             const TERMINAL: Self = Self::#terminal;
+            type TerminalActorT = #terminal_actor;
             type Base<A> = #base<#ident, A> where A: actor_framework::Actor<#ident>;
             //type ExitReason = Box<dyn #exit_reason>;
             type StorageType = #storage_type;
@@ -249,15 +251,30 @@ pub fn derive_named(input: TokenStream) -> TokenStream {
             }
         }
 
+        #[derive(Default)]
+        pub struct #terminal_actor();
+
         actor_framework::make_outbox! (
-            EmptyOutbox<#ident, ()> { }
+            TerminalOutbox<#ident, #terminal_actor> {
+                terminate: (),
+            }
         );
 
-        impl actor_framework::Actor<#ident> for ()
+        impl actor_framework::Actor<#ident> for #terminal_actor
         where
-            (): actor_framework::Named<#ident>,
+            #terminal_actor: actor_framework::Named<#ident>,
         {
-            type OutboxType = EmptyOutbox;
+            type OutboxType = TerminalOutbox;
+        }
+
+        impl actor_framework::Handler<#ident, ()> for #terminal_actor {
+            fn recv(&mut self, outbox: &mut TerminalOutbox, _message: (), _time: actor_framework::Time, _limit: actor_framework::Time)
+            -> actor_framework::SchedulerResult {
+                // use actor_framework::OutboxSend;
+                // outbox.send((), actor_framework::Time::MAX);
+
+                actor_framework::SchedulerResult::Terminate
+            }
         }
     };
 

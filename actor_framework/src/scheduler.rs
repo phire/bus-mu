@@ -1,7 +1,7 @@
 
 use common::{ControlMessage, UpdateMessage};
 
-use crate::{object_map::{ObjectStore, ObjectStoreView}, Time, MakeNamed, Actor, MessagePacket, OutboxSend, Handler, Outbox, EnumMap};
+use crate::{Actor, EnumMap, Handler, MakeNamed, MessagePacket, Outbox, OutboxSend, Time, object_map::{ObjectStore, ObjectStoreView}};
 
 // PERF: TODO:
 // This is currently a bit of a mess. It implements four different scheduling algorithms.
@@ -114,6 +114,9 @@ impl<ActorNames> Scheduler<ActorNames> where
                     Self::EMPTY_CACHE
                 }
             });
+            // FIXME: I'm not sure we will ever want this cache mode, so I'm not fixing this right now.
+            //        Either we need a second dummy actor. Or a separate array for tracking empty cache slots.
+            todo!("cache broken because TERMINAL actor is now used for scheduler");
         }
 
         Ok(scheduler)
@@ -257,12 +260,34 @@ impl<ActorNames> Scheduler<ActorNames> where
         (next.unwrap(), time, limit)
     }
 
+    #[cfg(all(feature = "linked_list", not(feature = "cached")))]
+    fn peak_next_time(&self) -> Time {
+        self.queue_peek_time()
+    }
+
     #[inline(never)]
     pub fn run(
         &mut self,
         control_rx: &mut tokio::sync::mpsc::Receiver<ControlMessage>,
         updates_tx: tokio::sync::mpsc::Sender<UpdateMessage>,
+        cycle_limit: u64,
     ) -> Result<(), anyhow::Error> {
+        if cycle_limit != 0 {
+            // Note: "time" is tricky in this framework. Each actor has it's own internal notion of
+            // "committed time". All we can really say is that all actors times are before (or equal
+            // to) this time horizon.
+            // But... the current cpu actor works on a fine cycle granularity, so this will work
+            // as a single step.
+            let time_horizon = self.peak_next_time();
+
+            let limit = time_horizon.add(cycle_limit);
+            let terminal = self.actors.get::<ActorNames::TerminalActorT>();
+
+            terminal.outbox.send::<ActorNames::TerminalActorT>((), limit);
+
+            self.queue_add(ActorNames::TERMINAL, limit);
+        }
+
         loop {
             match control_rx.try_recv() {
                 Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {},
@@ -291,6 +316,9 @@ impl<ActorNames> Scheduler<ActorNames> where
                 SchedulerResult::ZeroLimit => {
                     self.zero_limit_count += 1;
                 },
+                SchedulerResult::Terminate => {
+                    return Ok(());
+                },
                 SchedulerResult::Err(reason) => {
                     return Err(reason);
                 }
@@ -311,6 +339,9 @@ impl<ActorNames> Scheduler<ActorNames> where
                     let result = self.run_inner(actor, time);
                     match result {
                         SchedulerResult::Ok | SchedulerResult::ZeroLimit => {},
+                        SchedulerResult::Terminate => {
+                            return Ok(());
+                        }
                         SchedulerResult::Err(reason) => {
                             return Err(reason);
                         }
@@ -337,6 +368,13 @@ struct QueueEntry<ActorNames> where
 impl<ActorNames> Scheduler<ActorNames> where
     ActorNames: MakeNamed,
 {
+    fn queue_peek_time(&self) -> Time {
+        match self.queue_head {
+            Some(id) => self.get_time(id),
+            None => Time::MAX,
+        }
+    }
+
     fn queue_pop(&mut self) -> (Option<ActorNames>, Time, Time) {
         let sender_id = match self.queue_head.take() {
             Some(id) => id,
@@ -695,6 +733,7 @@ pub enum SchedulerResult
 {
     Ok,
     ZeroLimit,
+    Terminate,
     Err(anyhow::Error)
 }
 

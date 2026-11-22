@@ -113,8 +113,9 @@ where
         &mut self,
         control_rx: &mut tokio::sync::mpsc::Receiver<ControlMessage>,
         update: tokio::sync::mpsc::Sender<UpdateMessage>,
+        cycle_limit: u64,
     ) -> Result<(), anyhow::Error> {
-        self.scheduler.run(control_rx, update)
+        self.scheduler.run(control_rx, update, cycle_limit)
     }
 
     fn as_any(&mut self) -> &mut dyn std::any::Any {

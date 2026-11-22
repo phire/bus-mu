@@ -2,7 +2,7 @@
 
 use std::marker::PhantomData;
 
-use crate::{ActorBox, Actor, AsBase};
+use crate::{Actor, ActorBox, AsBase, Handler, OutboxSend};
 
 pub trait Named<E> {
     fn name() -> E;
@@ -19,6 +19,7 @@ pub trait MakeNamed : From<usize> + Into<usize> + PartialEq + Copy + 'static + s
 {
     const COUNT: usize;
     const TERMINAL: Self; // Scheduler uses this as an actor that never get scheduled
+    type TerminalActorT: Actor<Self, OutboxType: OutboxSend<Self, ()>> + Handler<Self, ()>;
     type Base<A> where A: Actor<Self>, Self: Sized;
     type StorageType: AsBase<Self> + Send;
     type ArrayType<T> : Send where T: Send;
