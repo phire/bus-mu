@@ -48,7 +48,7 @@ pub trait EmulationCore: Sync + Send {
     }
 
     #[cfg(feature = "dx")]
-    fn ui(&self, instance: Option<&dyn Instance>) -> Element;
+    fn ui(&self, instance: Option<&mut Box<dyn Instance>>) -> Element;
 }
 
 pub trait EmulationCoreCli<GlobalOpts>
@@ -249,8 +249,9 @@ impl ThreadAdapter {
     }
 
     #[cfg(feature = "dx")]
-    pub fn ui(&self, core: &dyn EmulationCore) -> Element {
-        core.ui(self.instance.as_deref())
+    pub fn ui(&mut self, core: &dyn EmulationCore) -> Element {
+
+        core.ui(self.instance.as_mut())
     }
 
     pub fn status(&self) -> Status {

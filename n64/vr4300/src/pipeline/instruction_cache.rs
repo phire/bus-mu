@@ -4,7 +4,7 @@ use super::register_file::RegisterFile;
 
 
 
-
+#[derive(Clone, PartialEq)]
 pub struct InstructionCache {
     pub cache_data: u32,
     pub cache_tag: CacheTag,

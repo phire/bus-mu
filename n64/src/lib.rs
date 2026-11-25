@@ -36,13 +36,28 @@ impl common::EmulationCore for CoreN64 {
     }
 
     #[cfg(feature = "dx")]
-    fn ui(&self, instance: Option<&dyn common::Instance>) -> dioxus::core::Element {
+    fn ui(&self, instance: Option<&mut Box<dyn common::Instance>>) -> dioxus::core::Element {
         use dioxus::prelude::*;
 
-        //let instance = instance.as_any().downcast_mut::<actor_framework::Instance<N64Actors>>().unwrap();
+        use crate::actors::{cpu_actor::{CpuActor, CpuActorUi, CpuProxy}, pif_actor::{PifActor, PifActorUi, PifProxy}};
+
+        let Some(instance) = instance else {
+            return rsx! {
+                div { "No instance available" }
+            };
+        };
+
+        let instance = instance.as_any().downcast_mut::<actor_framework::Instance<N64Actors>>().unwrap();
+
+        let mut cpu_view: Signal<CpuProxy> = use_signal(Default::default);
+        let mut pif_view: Signal<PifProxy> = use_signal(Default::default);
+
+        cpu_view.set(instance.actor::<CpuActor>().into());
+        pif_view.set(instance.actor::<PifActor>().into());
 
         rsx! {
-            div { "N64 Core UI" }
+            CpuActorUi { cpu: cpu_view }
+            PifActorUi { pif: pif_view }
         }
     }
 }

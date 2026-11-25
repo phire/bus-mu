@@ -4,11 +4,11 @@ members = [
     "common",
     "n64",
     "n64/vr4300",
-    #"cube",
-    "cube/ppc750",
+    # "cube",
+    # "cube/ppc750",
     #"ui/",
-    "tailspin",
-    "tailspin-toy",
+    # "tailspin",
+    # "tailspin-toy",
 ]
 exclude = ["deps"]
 
@@ -51,6 +51,7 @@ anyhow = "1.0"
 clap = { version = "4.4", features = ["derive"] }
 dioxus = "0.7.10"
 tokio = { version = "1.54", features = ["sync"] }
+sha2 = "0.10"
 
 [profile.release]
 #lto = true

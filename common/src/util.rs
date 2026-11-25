@@ -1,7 +1,7 @@
 use core::fmt;
 use std::ops::BitAnd;
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, PartialEq)]
 pub struct ByteMask8 {
     mask: u64,
 }

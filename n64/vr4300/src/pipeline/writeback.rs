@@ -6,6 +6,7 @@ use crate::{
 
 use super::data_cache::DataCache;
 
+#[derive(Clone, PartialEq)]
 pub struct WriteBack {
     pub stalled: bool,
 }

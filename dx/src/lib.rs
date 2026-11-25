@@ -96,7 +96,7 @@ pub struct ViewContext {
 impl ViewContext {
     fn new() -> Self {
         Self {
-            zoom: Signal::new(0.33),
+            zoom: Signal::new(0.8),
             scroll: Signal::new((0.0, 0.0)),
             drag_start: None,
             touchpad: false,
@@ -222,6 +222,7 @@ pub fn Emu(zoom: f64, scroll: (f64, f64)) -> Element {
                 spawn(async move {
                     while let Ok(_) = updates.recv_update().await {
                         status.set(instance.borrow().status());
+                        dioxus_core::needs_update();
                     }
                 });
                 cloned

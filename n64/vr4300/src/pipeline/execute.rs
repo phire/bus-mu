@@ -2,7 +2,7 @@ use common::util::ByteMask8;
 
 use super::{register_file::RegisterFile, data_cache::MemMode, ExitReason};
 
-
+#[derive(Clone, PartialEq)]
 pub struct Execute {
     pub next_pc: u64,
     pub alu_out: u64,
@@ -75,7 +75,7 @@ impl Execute {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ExMode {
     Nop,
     Jump,
@@ -125,13 +125,13 @@ pub enum ExMode {
     ExUnimplemented,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum InternalReg {
     HI = 0,
     LO = 1,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CmpMode {
     Eq,
     Ne,

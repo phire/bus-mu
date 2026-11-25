@@ -1,6 +1,6 @@
 use super::cache::{CacheTag, ICacheAddress};
 
-
+#[derive(Clone, PartialEq)]
 struct TlbEntry {
     vpn: u64,
     pfn: u32, // Pre-shifted
@@ -8,6 +8,7 @@ struct TlbEntry {
     g: bool,
 }
 
+#[derive(Clone, PartialEq)]
 pub struct ITlb {
     entires: [TlbEntry; 2],
     lru: u8, // vr4300 user manual says:

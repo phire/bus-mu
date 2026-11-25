@@ -7,6 +7,7 @@ edition = "2024"
 
 [features]
 #ui = ["egui", "common/ui", "actor_framework/ui", "vr4300/ui"]
+ui = []
 dx = ["dioxus", "common/dx"]
 
 [dependencies]
@@ -18,3 +19,4 @@ anyhow = { workspace = true }
 clap = { workspace = true }
 modular-bitfield =  { workspace = true }
 dioxus = { workspace = true, optional = true }
+sha2 = { workspace = true }

@@ -1,7 +1,5 @@
 use std::marker::PhantomData;
 
-use crate::{MakeNamed, Named};
-
 pub struct Addr<Actor, Name> {
     actor_type: PhantomData<*const Actor>,
     named_type: PhantomData<*const Name>,

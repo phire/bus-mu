@@ -1,6 +1,8 @@
 use crate::{instructions::{JType, IType, RType, InstructionInfo}, pipeline::MemoryReq, regfile::RegFile};
 
 use super::{execute::{ExMode, Execute}, ExitReason, instruction_cache::InstructionCache};
+
+#[derive(Clone, PartialEq)]
 pub struct RegisterFile {
     pub next_pc: u64,
     pub alu_a: u64,

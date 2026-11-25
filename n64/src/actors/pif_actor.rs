@@ -5,11 +5,50 @@
 use actor_framework::{Actor, Time, Handler, make_outbox, OutboxSend, SchedulerResult, ActorInit};
 use anyhow::Context;
 use super::{N64Actors, si_actor::{SiPacket, SiActor}};
+use sha2::{Sha256, Digest};
 
 use crate::{pif, cic, N64Config};
 
+/// Small wrapper so we equality checks only need to check the hash
+#[derive(Clone)]
+struct PifRom {
+    data: [u32; 512],
+    hash: [u8; 32],
+}
+
+impl PifRom {
+    fn new<P: AsRef<std::path::Path> + Copy>(path: P) -> Result<Self, anyhow::Error> {
+        let pif_rom = std::fs::read(path)
+            .with_context(|| format!("Failed to read pif_rom from {:?}", path.as_ref().display()))?;
+        let hash = Sha256::digest(&pif_rom).into();
+
+        let data: [u32; 512] = pif_rom
+            .chunks_exact(4)
+            .map(|b| u32::from_be_bytes(b.try_into().unwrap()))
+            .collect::<Vec<_>>()
+            .try_into()
+            .expect("Incorrect PIF Rom size");
+
+        Ok(PifRom {
+            data,
+            hash,
+        })
+    }
+
+    fn read_word(&self, offset: usize) -> u32 {
+        self.data[offset]
+    }
+}
+
+impl PartialEq for PifRom {
+    fn eq(&self, other: &Self) -> bool {
+        self.hash == other.hash
+    }
+}
+
 pub struct PifActor {
-    pif_mem: [u32; 512], // Combined PIF RAN and. Last 16 words are RAM
+    pif_rom: PifRom,
+    pif_ram: [u32; 16],
     state: PifState,
     addr: u16,
     burst: bool,
@@ -40,17 +79,10 @@ impl ActorInit<N64Actors> for PifActor {
     fn init(config: &N64Config, outbox: &mut Self::OutboxType, time: Time) -> Result<PifActor, anyhow::Error> {
         outbox.send::<Self>(PifHleMain{}, time);
 
-        let pif_rom = std::fs::read(&config.pif_data)
-            .with_context(|| format!("Failed to read pif_rom from {}", config.pif_data.display()))?;
-        let pif_mem: [u32; 512] = pif_rom
-            .chunks_exact(4)
-            .map(|b| u32::from_be_bytes(b.try_into().unwrap()))
-            .collect::<Vec<_>>()
-            .try_into()
-            .expect("Incorrect PIF Rom size");
 
         Ok(PifActor {
-            pif_mem,
+            pif_rom: PifRom::new(&config.pif_data)?,
+            pif_ram: [0; 16],
             state: PifState::WaitCmd,
             addr: 0,
             burst: false,
@@ -64,10 +96,10 @@ impl ActorInit<N64Actors> for PifActor {
 
 impl PifActor {
     fn read_word(&mut self, addr: usize) -> u32 {
-        let offet = addr & 0x1ff;
-        match offet {
-            0..=495 if self.enable_rom => self.pif_mem[offet],
-            496..=511 => self.pif_mem[offet],
+        let offset = addr & 0x1ff;
+        match offset {
+            0..=495 if self.enable_rom => self.pif_rom.read_word(offset),
+            496..=511 => self.pif_ram[offset-496],
             _ => 0, // ROM returns zeros when disabled
         }
     }
@@ -89,14 +121,15 @@ impl PifActor {
     fn write(&mut self, data: u32) {
         println!("PIF: RCP Write {:08x} to {:04x}", data, self.addr);
         if self.addr >= (512 - 16) {
-            self.pif_mem[self.addr as usize] = data;
+            self.pif_ram[self.addr as usize - 496] = data;
         }
         self.addr += 1;
     }
 }
 
-#[derive(Debug)]
+#[derive(Copy, Clone, Debug, PartialEq, Default)]
 enum PifState {
+    #[default]
     WaitCmd,
     WaitAck,
     WaitData,
@@ -152,7 +185,7 @@ impl Handler<N64Actors, SiPacket> for PifActor {
                 let cic_core = &mut self.cic_core;
 
                 let mut io = PifHleIoProxy {
-                    pif_mem: &mut self.pif_mem,
+                    pif_ram: &mut self.pif_ram,
                     enable_rom: enable_rom,
                     cic_core: cic_core,
                 };
@@ -195,13 +228,13 @@ impl Handler<N64Actors, SiPacket> for PifActor {
 
 fn calc_address(address: u32) -> (usize, usize) {
     debug_assert!(address < 0x40, "Address {:x} is out of range", address);
-    let word_offset = (512 - 16) + (address >> 2);
+    let word_offset = address >> 2;
     let shift = 24 - (address & 0x3) * 8;
     (word_offset as usize, shift as usize)
 }
 
 struct PifHleIoProxy<'a> {
-    pif_mem: &'a mut [u32; 512],
+    pif_ram: &'a mut [u32; 16],
     enable_rom: &'a mut bool,
     cic_core: &'a mut cic::CicHle,
 }
@@ -209,7 +242,7 @@ struct PifHleIoProxy<'a> {
 impl<'a> PifHleIoProxy<'a> {
     fn split(actor: &'a mut PifActor) ->  (&'a mut pif::PifHle, PifHleIoProxy<'a>) {
         let io = PifHleIoProxy {
-            pif_mem: &mut actor.pif_mem,
+            pif_ram: &mut actor.pif_ram,
             enable_rom: &mut actor.enable_rom,
             cic_core: &mut actor.cic_core,
         };
@@ -221,14 +254,14 @@ impl pif::PifIO for PifHleIoProxy<'_> {
     fn read(&self, address: u32) -> u8 {
         let (offset, shift) = calc_address(address);
 
-        (self.pif_mem[offset] >> shift) as u8
+        (self.pif_ram[offset] >> shift) as u8
     }
 
     fn write(&mut self, address: u32, value: u8) {
         let (offset, shift) = calc_address(address);
         let mask = !(0xff << shift);
-        self.pif_mem[offset] &= mask;
-        self.pif_mem[offset] |= (value as u32) << shift;
+        self.pif_ram[offset] &= mask;
+        self.pif_ram[offset] |= (value as u32) << shift;
     }
 
     fn rom_lockout(&mut self) {
@@ -270,5 +303,43 @@ impl Handler<N64Actors, PifHleMain> for PifActor {
         self.pif_time = pif_core.main(&mut io, time);
 
         SchedulerResult::Ok
+    }
+}
+
+#[derive(Copy, Clone, PartialEq, Default)]
+pub struct PifProxy {
+    pif_time: Time,
+    state: PifState,
+    enable_rom: bool,
+    pif_ram: [u32; 16],
+}
+
+impl<T: std::borrow::Borrow<PifActor>> From<T> for PifProxy {
+    fn from(pif: T) -> Self {
+        let pif = pif.borrow();
+        Self {
+            pif_time: pif.pif_time,
+            state: pif.state,
+            enable_rom: pif.enable_rom,
+            pif_ram: pif.pif_ram,
+        }
+    }
+}
+
+#[cfg(feature = "dx")]
+use dioxus::prelude::*;
+
+#[cfg(feature = "dx")]
+#[component]
+pub fn PifActorUi(pif: Signal<PifProxy>) -> dioxus::core::Element {
+
+    let pif = pif.read();
+    rsx! {
+        div {
+            h2 { "PIF" }
+            span { "Time: {pif.pif_time:?}" }
+            span { "State: {pif.state:?}" }
+            span { "Enable ROM: {pif.enable_rom:?}" }
+        }
     }
 }

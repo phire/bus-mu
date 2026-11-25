@@ -17,6 +17,7 @@ pub enum MemMode
     ConditionalStoreFail,
 }
 
+#[derive(Clone, PartialEq)]
 pub struct DataCache {
     pub cache_attempt: DataCacheAttempt,
     pub tlb_tag: CacheTag,

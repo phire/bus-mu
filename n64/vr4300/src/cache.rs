@@ -135,6 +135,7 @@ pub enum ICacheState {
     Refilled,
 }
 
+#[derive(Clone, PartialEq)]
 pub struct ICache {
     tag: [CacheTag; 512],
     data: [[u32; 8]; 512],
@@ -165,6 +166,7 @@ impl ICache {
     }
 }
 
+#[derive(Clone, PartialEq)]
 pub struct DCache {
     data: [[u64; 2]; 512],
     tag: [CacheTag; 512],
@@ -188,7 +190,7 @@ impl DCache {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct DataCacheAttempt {
     tag: CacheTag,
     line: u16,

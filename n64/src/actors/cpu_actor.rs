@@ -447,3 +447,35 @@ impl CpuActor {
         &mut self.cpu_core
     }
 }
+
+#[derive(Clone, PartialEq, Default)]
+pub struct CpuProxy {
+    committed_time: Time,
+    core: vr4300::Core,
+}
+
+impl<T: std::borrow::Borrow<CpuActor>> From<T> for CpuProxy {
+    fn from(cpu: T) -> Self {
+        let cpu = cpu.borrow();
+        Self {
+            committed_time: cpu.committed_time,
+            core: cpu.cpu_core.clone(),
+        }
+    }
+}
+
+#[cfg(feature = "dx")]
+use dioxus::prelude::*;
+
+#[cfg(feature = "dx")]
+#[dioxus::prelude::component]
+pub fn CpuActorUi(cpu: Signal<CpuProxy>) -> Element {
+    let cpu = cpu.read();
+
+    rsx! {
+        h2 { "CPU Actor" }
+        p { "Time: {cpu.committed_time}" }
+        p { "PC: {cpu.core.pc():016x}" }
+    }
+
+}

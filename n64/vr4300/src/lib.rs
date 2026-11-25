@@ -33,6 +33,7 @@ pub enum RequestType {
     UncachedWrite,
 }
 
+#[derive(Clone, PartialEq)]
 pub struct Core {
     pipeline: Pipeline,
     icache: ICache,
@@ -119,6 +120,10 @@ impl Core {
         todo!("pipeline.set_time {}", time);
     }
 
+    pub fn pc(&self) -> u64 {
+        self.pipeline.pc()
+    }
+
     #[inline(always)]
     pub fn finish_read(&mut self, request_type: RequestType, data: &[u64], transfers: usize) -> Option<BusRequest> {
         let mut mem_req = None;
@@ -190,7 +195,7 @@ impl Default for Core {
 
 impl Drop for Core {
     fn drop(&mut self) {
-        eprintln!("Core executed {} instructions", self.count);
+        // eprintln!("Core executed {} instructions", self.count);
     }
 }
 
@@ -201,7 +206,7 @@ pub enum Reason {
     BusRequest(BusRequest),
 }
 
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 pub enum BusRequest {
     BusRead32(RequestType, u32),
     BusRead64(RequestType, u32),

@@ -1,5 +1,6 @@
 use super::instructions::MIPS_REG_NAMES;
 
+#[derive(Clone, PartialEq)]
 pub struct RegFile {
     pub(crate) regs: [u64; 32],
     bypass_reg: u8,

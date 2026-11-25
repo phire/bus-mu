@@ -13,7 +13,7 @@ use crate::{
 
 use self::{instruction_cache::InstructionCache, register_file::RegisterFile, execute::{Execute, ExMode}, data_cache::{DataCache, MemMode}, writeback::WriteBack};
 
-
+#[derive(Clone, PartialEq)]
 pub struct Pipeline {
     ic: InstructionCache,
     rf: RegisterFile,
