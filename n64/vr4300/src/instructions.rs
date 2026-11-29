@@ -1,3 +1,5 @@
+use std::{collections::HashMap, sync::LazyLock};
+
 use modular_bitfield::{bitfield, specifiers::*};
 use crate::pipeline::{execute::{ExMode, CmpMode, InternalReg}, register_file::RfMode};
 
@@ -57,6 +59,18 @@ impl Into<IType> for RType {
 impl Into<JType> for RType {
     fn into(self) -> JType {
         JType::from_bytes(self.into_bytes())
+    }
+}
+
+impl Into<RType> for IType {
+    fn into(self) -> RType {
+        RType::from_bytes(self.into_bytes())
+    }
+}
+
+impl Into<RType> for JType {
+    fn into(self) -> RType {
+        RType::from_bytes(self.into_bytes())
     }
 }
 
@@ -227,6 +241,175 @@ impl Instruction {
     }
 }
 
+pub fn assemble(mnenomic: &str, args: &[&str], address:u64) -> Result<u32, String> {
+    let Some((info, opcode)) = ASSEMBLY_LOOKUP.get(&mnenomic.to_lowercase()) else {
+        return Err(format!("Unknown mnemonic: {}", mnenomic));
+    };
+
+    let form = match info {
+        InstructionInfo::Op(_, _, form, _, _) => form,
+        InstructionInfo::Unimplemented(_, _) => return Err(format!("Cannot assemble unimplemented instruction: {}", mnenomic)),
+        _ => unreachable!("Unexpected instruction info for assembling: {}", mnenomic),
+    };
+
+    fn parse_gpr(arg: &str) -> Result<u8, String> {
+        for (i, name) in MIPS_REG_NAMES.iter().enumerate() {
+            if name.eq_ignore_ascii_case(arg) {
+                return Ok(i as u8);
+            }
+        }
+        if let Some(stripped) = arg.strip_prefix('$') {
+            if let Ok(reg) = stripped.parse::<u8>() {
+                if reg < 32 {
+                    return Ok(reg);
+                }
+            }
+        }
+        Err(format!("Invalid GPR: {}", arg))
+    }
+
+    fn parse_fpr(arg: &str) -> Result<u8, String> {
+        if let Some(stripped) = arg.strip_prefix('$') {
+            if let Ok(reg) = stripped.parse::<u8>() {
+                if reg < 32 {
+                    return Ok(reg);
+                }
+            }
+        }
+        Err(format!("Invalid FPR: {}", arg))
+    }
+    fn parse_cop0(arg: &str) -> Result<u8, String> {
+        for (i, name) in COP0_REG_NAMES.iter().enumerate() {
+            if name.eq_ignore_ascii_case(arg) {
+                return Ok(i as u8);
+            }
+        }
+        Err(format!("Invalid COP0 register: {}", arg))
+    }
+    fn parse_imm<const BITS: usize>(arg: &str) -> Result<i32, String> {
+        let val: u32 = if let Some(stripped) = arg.strip_prefix("0x") {
+            u32::from_str_radix(stripped, 16).map_err(|_| format!("Invalid immediate: {}", arg))?
+        } else {
+            arg.parse().map_err(|_| format!("Invalid immediate: {}", arg))?
+        };
+        if val >= (1u32 << BITS) {
+            return Err(format!("Immediate out of range for {} bits: {}", BITS, arg));
+        }
+        Ok(val as i32)
+    }
+    fn parse_imm_signed(arg: &str) -> Result<u16, String> {
+        Ok(if let Some(stripped) = arg.strip_prefix("0x") {
+            u16::from_str_radix(stripped, 16).map_err(|_| format!("Invalid signed immediate: {}", arg))?
+        } else {
+            arg.parse::<i16>().map_err(|_| format!("Invalid signed immediate: {}", arg))? as u16
+        })
+    }
+
+    let mut inst = RType::from_bytes(opcode.to_le_bytes());
+    let mut args_iter = args.iter();
+
+    match form.dest_type() {
+        DestType::None => {}
+        DestType::GprRdOptional => {
+            let reg = match args.len() {
+                1 => 31,
+                2 => parse_gpr(args_iter.next().unwrap())?,
+                _ => return Err(format!("too many args")),
+            };
+            inst.set_rd(reg);
+            }
+        dest => {
+            let &dest_arg = args_iter.next().ok_or("Missing argument")?;
+            match dest {
+                DestType::GprRd => inst.set_rd(parse_gpr(dest_arg)?),
+                DestType::GprRt => inst.set_rt(parse_gpr(dest_arg)?),
+                DestType::Fpr => inst.set_rt(parse_fpr(dest_arg)?),
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    use Form::*;
+    match form {
+        // One Reg
+        RegImm(_) | BranchReg | RegImmBranch(_) | RegImmTrap(_)
+        | RegImmTrapSigned(_) | JReg(_) | JRegLink(_) | MoveTo(_) | LoadUpper => {
+            inst.set_rs(parse_gpr(args_iter.next().ok_or("Missing rs arg")?)?);
+        }
+        // Two Regs
+        BranchRegReg | RegRegReg(_) | TrapRegReg(_) | MulDiv(_) | ShiftReg(_) => {
+            inst.set_rs(parse_gpr(args_iter.next().ok_or("Missing rs arg")?)?);
+            inst.set_rt(parse_gpr(args_iter.next().ok_or("Missing rt arg")?)?);
+        }
+        // Cop single-register
+        CopReg => {
+            inst.set_rt(parse_gpr(args_iter.next().ok_or("Missing rt arg")?)?);
+            inst.set_rd(parse_cop0(args_iter.next().ok_or("Missing rd arg")?)?);
+        }
+        // Load/Stores
+        LoadBaseImm | StoreBaseImm | LoadFpuBaseImm | StoreFpuBaseImm | Cache => {
+            let mut i: IType = inst.into();
+            let arg = args_iter.next().ok_or("Missing memory argument")?;
+            if let Some((offset, base)) = arg.split_once('(') {
+                if let Some(base) = base.strip_suffix(')') {
+                    i.set_rs(parse_gpr(base)?);
+                } else {
+                    return Err(format!("Invalid memory argument: {}", arg));
+                }
+                i.set_imm(parse_imm::<16>(offset)? as u16);
+            }
+            inst = i.into();
+        }
+        // Shift by immediate
+        ShiftImm(_) => {
+            inst.set_rt(parse_gpr(args_iter.next().ok_or("Missing rt arg")?)?);
+            inst.set_rs(parse_imm::<6>(args_iter.next().ok_or("missing shift amount arg")?)? as u8);
+        }
+        // Absolute jumps
+        J26 => {
+            let mut j: JType = inst.into();
+            if let Some(stripped) = args_iter.next().ok_or("Missing jump target arg")?.strip_prefix("0x") {
+                let target = u64::from_str_radix(stripped, 16).map_err(|_| format!("Invalid jump target: {}", stripped))?;
+                j.set_target((target as u32 >> 2) & 0x03ff_ffff);
+            } else {
+                return Err("Missing or invalid jump target arg".into());
+            }
+
+            inst = j.into();
+        }
+        // These don't have any arguments
+        ZeroArg(_) | MoveFrom(_) => {}
+    }
+
+    let mut i: IType = inst.into();
+    match form.imm_type() {
+        Some(ImmType::Unsinged) => {
+            let arg = args_iter.next().ok_or("Missing immediate argument")?;
+            i.set_imm(parse_imm::<16>(arg)? as u16);
+        }
+        Some(ImmType::Signed) => {
+            let arg = args_iter.next().ok_or("Missing immediate argument")?;
+            i.set_imm(parse_imm_signed(arg)?);
+        }
+        Some(ImmType::PcOffset) => {
+            let arg = args_iter.next().ok_or("Missing immediate argument")?;
+            if let Some(stripped) = arg.strip_prefix("0x") {
+                let target = u64::from_str_radix(stripped, 16).map_err(|_| format!("Invalid PC offset: {}", stripped))?;
+                i.set_imm((target as i64 >> 2) as u16);
+            } else {
+                return Err("Missing or invalid PC offset argument".into());
+            }
+        }
+        // Other immediate formats are handled above
+        _ => {}
+    }
+
+    if let Some(extra) = args_iter.next() {
+        return Err(format!("Unexpected extra argument: {}", extra));
+    }
+    Ok(i.into())
+}
+
 pub fn decode(inst_word: u32) -> (Instruction, &'static InstructionInfo) {
     // we pre-decode to R-Type, as it's the only type decode logic uses
     let inst = RType::from_bytes(inst_word.to_le_bytes());
@@ -305,6 +488,14 @@ pub enum ImmType {
     Offset,
 }
 
+pub enum DestType {
+    None,
+    GprRt,
+    GprRd,
+    Fpr,
+    GprRdOptional,
+}
+
 pub enum Dest {
     Gpr(u8),
     Fpr(u8),
@@ -326,6 +517,18 @@ impl Form {
             _ => None,
         }
     }
+
+    pub fn dest_type(&self) -> DestType {
+        use Form::*;
+        match self {
+            RegImm(_) | LoadUpper | LoadBaseImm | Cache => DestType::GprRt,
+            LoadFpuBaseImm | StoreBaseImm => DestType::Fpr,
+            JRegLink(_) => DestType::GprRdOptional,
+            ShiftImm(_) | ShiftReg(_) | MoveFrom(_) | RegRegReg(_) => DestType::GprRd,
+            _ => DestType::None,
+        }
+    }
+
     pub fn dest(&self, inst: Instruction) -> Dest {
         use Form::*;
         let i: IType = inst.into();
@@ -737,3 +940,38 @@ const COP_FN_TABLES: [[InstructionInfo; 64]; 4] = [
     [InstructionInfo::Reserved; 64],
     [InstructionInfo::Reserved; 64]
 ];
+
+static ASSEMBLY_LOOKUP: LazyLock<HashMap<String, (InstructionInfo, u32)>> = LazyLock::new(|| {
+    // Build this at runtime... if needed
+    let mut map = HashMap::new();
+
+    let do_subtable = |map: &mut HashMap<String, (InstructionInfo, u32)>, subtable: &[InstructionInfo], base_opcode, shift| {
+        for (idx, info) in subtable.iter().enumerate() {
+            let opcode = base_opcode | ((idx as u32) << shift);
+            match info {
+                InstructionInfo::Op(mnn, ..) | InstructionInfo::Unimplemented(mnn, ..) => {
+                    map.insert(mnn.to_lowercase(), (info.clone(), opcode));
+                }
+                InstructionInfo::Reserved => {}
+                _ => unreachable!("Unexpected instruction in subtable"),
+            }
+        }
+    };
+
+    for (idx, info) in PRIMARY_TABLE.iter().enumerate() {
+        let opcode = (idx as u32) << 26;
+        match info {
+            InstructionInfo::Op(mnn, ..) | InstructionInfo::Unimplemented(mnn, ..) => {
+                map.insert(mnn.to_lowercase(), (info.clone(), opcode));
+            }
+            InstructionInfo::RegImm => do_subtable(&mut map, &REGIMM_TABLE, opcode, 16),
+            InstructionInfo::Special => do_subtable(&mut map, &SPECIAL_TABLE, opcode, 0),
+            InstructionInfo::CopOp(cop) => {
+                do_subtable(&mut map, &COP_TABLES[*cop as usize], opcode, 21);
+                do_subtable(&mut map, &COP_FN_TABLES[*cop as usize], opcode | 0x40, 0);
+            }
+            InstructionInfo::Reserved => {}
+        }
+    }
+    map
+});

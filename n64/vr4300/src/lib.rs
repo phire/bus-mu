@@ -22,6 +22,9 @@ pub mod regfile;
 #[cfg(feature = "ui")]
 pub mod ui;
 
+#[cfg(test)]
+mod tests;
+
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum RequestType {
