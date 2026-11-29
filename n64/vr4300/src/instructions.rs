@@ -410,6 +410,15 @@ pub fn assemble(mnenomic: &str, args: &[&str], address:u64) -> Result<u32, Strin
     Ok(i.into())
 }
 
+pub fn assemble_string(string: &str, addr: u64) -> Result<u32, String> {
+    let mut parts  = string.split(&[' ', ',']);
+    let mnenomic = parts.next().ok_or("Missing mnemonic")?.trim();
+
+    let args: Vec<&str> = parts.filter(|s| !s.is_empty()).collect();
+
+    assemble(mnenomic, &args, addr)
+}
+
 pub fn decode(inst_word: u32) -> (Instruction, &'static InstructionInfo) {
     // we pre-decode to R-Type, as it's the only type decode logic uses
     let inst = RType::from_bytes(inst_word.to_le_bytes());
