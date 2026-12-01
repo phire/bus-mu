@@ -8,7 +8,7 @@ pub mod writeback;
 use common::util::ByteMask8;
 
 use crate::{
-    DCache, cache::{CacheTag, DataCacheAttempt, ICache}, instructions::{self, RType}, microtlb::ITlb, regfile::RegFile
+    DCache, cache::{CacheTag, DataCacheAttempt, ICache}, instructions, microtlb::ITlb, regfile::RegFile
 };
 
 use self::{instruction_cache::InstructionCache, register_file::RegisterFile, execute::{Execute, ExMode}, data_cache::{DataCache, MemMode}, writeback::WriteBack};
@@ -62,19 +62,7 @@ impl Pipeline {
         inst.disassemble(self.pc())
     }
 
-    /// The pipeline is blocked if (given the current state) there is no possible
-    // pub fn blocked(&self) -> bool {
-    //     if self.wb.stalled {
-    //         // Easy case, WB is stalled, so the entire pipeline is blocked
-    //         return true;
-    //     }
-    //     let wb_has_work = self.dc.mem_mode.is_some() || self.dc.writeback_reg != 0;
-    //     let dc_has_work = self.ex.mem_mode.is_some() || self.ex.writeback_reg != 0;
-    //     let ex_has_work = match self.rf.ex_mode { ExMode::Nop => false, _ => true };
-
-    //     // Otherwise we are blocked if ic is stalled and nothing else has work
-    //     return self.ic.stalled && !(wb_has_work || dc_has_work || ex_has_work);
-    // }
+    /// The pipeline is blocked if (given the current state) there is no possible progress
     pub fn blocked(&self) -> bool {
         self.blocked
     }
@@ -91,6 +79,7 @@ impl Pipeline {
         // But before we proceed with the rest, we need to be sure they will all succeed
 
         if let Some(reason) = self.rf.check_ic(&mut self.ic) {
+            self.blocked = true;
             return Err(reason);
         }
         if self.ex.subinstruction_cycle != 0 {
@@ -100,7 +89,13 @@ impl Pipeline {
 
         // Stage 5: WriteBack
         if self.dc.has_work {
-            self.wb.cycle(&self.dc, dcache, &mut self.regs)?;
+            match self.wb.cycle(&self.dc, dcache, &mut self.regs) {
+                Ok(()) => {},
+                Err(reason) => {
+                    self.blocked = true;
+                    return Err(reason);
+                }
+            }
             self.dc.has_work = false;
         }
 
@@ -142,7 +137,7 @@ impl Pipeline {
         assert!(transfers == 4, "Bus state machine stalled");
         // TODO: critical word first timings
         self.dc.cache_attempt.finish_fill(dcache, self.dc.tlb_tag, data);
-        self.wb.stalled = false;
+        self.blocked = false;
     }
 
     #[inline]
@@ -233,7 +228,6 @@ pub fn create() -> Pipeline {
             has_work: false,
         },
         wb: WriteBack{
-            stalled: false,
             out_value: 0,
         },
         regs: RegFile::new(),

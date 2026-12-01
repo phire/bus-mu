@@ -8,7 +8,6 @@ use super::data_cache::DataCache;
 
 #[derive(Clone, PartialEq)]
 pub struct WriteBack {
-    pub stalled: bool,
     pub out_value: u64,
 }
 
@@ -20,9 +19,6 @@ impl WriteBack {
         dcache: &mut DCache,
         regs: &mut RegFile,
     ) -> Result<(), ExitReason> {
-        // We don't need to check this, because blocked() will prevent cycle from being called in this case
-        debug_assert!(self.stalled == false);
-
         // TODO: CP0 bypass interlock
         let mut value = dc.alu_out;
 
@@ -62,7 +58,6 @@ impl WriteBack {
                 }
             } else {
                 let mem_size = dc.mem_size as usize;
-                self.stalled = true;
                 let do_miss = |is_store| {
                     cache_attempt.do_miss(
                         &dcache,
