@@ -134,7 +134,7 @@ impl Pipeline {
     #[inline]
     pub fn dcache_fill_responce(&mut self, data: [u64; 2], transfers: usize,
         dcache: &mut DCache) {
-        assert!(transfers == 4, "Bus state machine stalled");
+        assert!(transfers == 4, "Bus state machine stalled. Expected 4, got {transfers}");
         // TODO: critical word first timings
         self.dc.cache_attempt.finish_fill(dcache, self.dc.tlb_tag, data);
         self.blocked = false;

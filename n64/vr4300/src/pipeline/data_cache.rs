@@ -37,11 +37,19 @@ impl DataCache {
         self.writeback_reg = 0;
 
         if let Some(_) = ex.mem_mode {
-            let addr = ex.addr;
+            let va = ex.addr;
 
-            self.cache_attempt = dcache.open(addr);
+            self.cache_attempt = dcache.open(va);
             // TODO: Implement TLB lookups
-            self.tlb_tag = CacheTag::new_uncached((addr as u32) & 0x1fff_ffff);
+            self.tlb_tag = match va {
+                0xffff_ffff_8000_0000..=0xffff_ffff_9fff_ffff => { // kseg0
+                    CacheTag::new(va as u32 & 0x1fff_ffff)
+                }
+                0xffff_ffff_a000_0000..=0xffff_ffff_bfff_ffff => { // kseg1
+                    CacheTag::new_uncached(va as u32 & 0x1fff_ffff)
+                }
+                _ => CacheTag::new_uncached(va as u32 & 0x1fff_ffff)
+            }
         }
 
         if ex.mem_mode.is_some() || ex.writeback_reg != 0 {

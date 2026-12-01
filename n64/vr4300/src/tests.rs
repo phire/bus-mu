@@ -43,7 +43,7 @@ fn run_pipeline(insts: &[u32], data: HashMap<u32, u64>) -> Pipeline {
             Err(ExitReason::Mem(MemoryReq::DCacheFill(addr))) => {
                 assert!(addr & 0xf == 0, "Address must be 16-byte aligned");
                 let data = [*data.get(&addr).unwrap_or(&0), *data.get(&(addr + 8)).unwrap_or(&0)];
-                pipeline.dcache_fill_responce( data, 2, &mut dcache);
+                pipeline.dcache_fill_responce( data, 4, &mut dcache);
             },
             Err(ExitReason::Mem(MemoryReq::UncachedDataReadWord(addr))) => {
                 let val = *data.get(&(addr & !0x7)).unwrap_or(&0);
@@ -106,6 +106,7 @@ fn load_uncached() {
     assert_eq_hex!(pipeline.regs.regs[1] as u32, 0x9abc_def0);
     assert_eq_hex!(pipeline.regs.regs[2] as u32, 0x1234_5678);
 }
+
 #[test]
 fn load_interlock() {
     let code = [
@@ -125,4 +126,23 @@ fn load_interlock() {
     assert_eq_hex!(pipeline.regs.regs[1], 0xf00, "load failed");
     assert_eq_hex!(pipeline.regs.regs[3], 0xf50, "no interlock needed for $3");
     assert_eq_hex!(pipeline.regs.regs[2], 0xf20, "load interlock failed");
+}
+
+#[test]
+fn load_cached() {
+    let code = [
+        i("lui $8, 0x8000"),
+        i("lw $1, 4($8)"),
+        i("lw $2, 0($8)"),
+        0, 0, 0, 0,
+    ];
+
+    let mut mem = HashMap::new();
+    mem.insert(0, 0x1234_5678_9abc_def0);
+
+
+    let pipeline = run_pipeline(&code, mem);
+
+    assert_eq_hex!(pipeline.regs.regs[1] as u32, 0x9abc_def0);
+    assert_eq_hex!(pipeline.regs.regs[2] as u32, 0x1234_5678);
 }
