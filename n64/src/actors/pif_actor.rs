@@ -79,7 +79,6 @@ impl ActorInit<N64Actors> for PifActor {
     fn init(config: &N64Config, outbox: &mut Self::OutboxType, time: Time) -> Result<PifActor, anyhow::Error> {
         outbox.send::<Self>(PifHleMain{}, time);
 
-
         Ok(PifActor {
             pif_rom: PifRom::new(&config.pif_data)?,
             pif_ram: [0; 16],
@@ -112,14 +111,14 @@ impl PifActor {
             outbox.send::<SiActor>(SiPacket::Data64(data), time)
         } else {
             let data = self.read_word(self.addr as usize);
-            println!("PIF: Read {:08x} from {:04x}", data, self.addr);
+            // println!("PIF: Read {:08x} from {:04x}", data, self.addr);
             outbox.send::<SiActor>(SiPacket::Data4(data), time)
 
         }
     }
 
     fn write(&mut self, data: u32) {
-        println!("PIF: RCP Write {:08x} to {:04x}", data, self.addr);
+        // println!("PIF: RCP Write {:08x} to {:04x}", data, self.addr);
         if self.addr >= (512 - 16) {
             self.pif_ram[self.addr as usize - 496] = data;
         }
@@ -205,7 +204,7 @@ impl Handler<N64Actors, SiPacket> for PifActor {
                 _ => panic!("Unexpected message {:?}", message),
             }
             PifState::WaitData => {
-                println!("PIF: Waitdata {:?}", message);
+                // println!("PIF: Waitdata {:?}", message);
                 match message {
                     SiPacket::Data4(data) => {
                         self.write(data);

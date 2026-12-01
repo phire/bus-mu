@@ -88,7 +88,7 @@ impl SiActor {
         time64 = (time64 + 3) & !3;
         time64 += 4 * 12; // The command packet is 11 bits long, with an extra start bit
 
-        println!("SI: PIF Read {:08x} at {}", pif_addr, time64);
+        // println!("SI: PIF Read {:08x} at {}", pif_addr, time64);
 
         self.next_state = SiState::CpuRead;
         self.state = SiState::WaitAck;
@@ -188,7 +188,8 @@ impl Handler<N64Actors, CBusRead> for SiActor {
             }
             0x1fc0_0800..=0x1fcf_ffff => {
                 // Reserved SI range... not sure what should happen here
-                unimplemented!("Si Reserved range")
+                println!("Unimplemented SI Reserved range at address {:08x}", address);
+                return SchedulerResult::Terminate;
             }
             _ => {
                 unreachable!()
@@ -262,7 +263,7 @@ impl Handler<N64Actors, CBusWrite> for SiActor {
                 time64 = (time64 + 3) & !3;
                 time64 += 4 * 12; // The command packet is 11 bits long, with an extra start bit
 
-                println!("SI: Write {:08x} = {:08x} at {}", address, data, time64);
+                // println!("SI: Write {:08x} = {:08x} at {}", address, data, time64);
 
                 self.next_state = SiState::CpuWrite;
                 self.state = SiState::WaitAck;

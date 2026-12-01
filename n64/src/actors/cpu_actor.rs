@@ -479,6 +479,7 @@ pub fn CpuActorUi(cpu: Signal<CpuProxy>) -> Element {
         h2 { "CPU Actor" }
         p { "Time: {cpu.committed_time}" }
         p { "PC: {cpu.core.pc():016x}" }
+        p { "Instruction: {cpu.core.pipeline.inst()}" }
     }
 
 }

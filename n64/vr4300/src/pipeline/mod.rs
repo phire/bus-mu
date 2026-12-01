@@ -8,7 +8,7 @@ pub mod writeback;
 use common::util::ByteMask8;
 
 use crate::{
-    DCache, cache::{CacheTag, DataCacheAttempt, ICache}, instructions::RType, microtlb::ITlb, regfile::RegFile
+    DCache, cache::{CacheTag, DataCacheAttempt, ICache}, instructions::{self, RType}, microtlb::ITlb, regfile::RegFile
 };
 
 use self::{instruction_cache::InstructionCache, register_file::RegisterFile, execute::{Execute, ExMode}, data_cache::{DataCache, MemMode}, writeback::WriteBack};
@@ -54,6 +54,12 @@ impl Pipeline {
 
     pub fn pc(&self) -> u64 {
         self.rf.next_pc
+    }
+
+    pub fn inst(&self) -> String {
+        let word : u32 = self.rf.inst.into();
+        let (inst, _info) = instructions::decode(word);
+        inst.disassemble(self.pc())
     }
 
     /// The pipeline is blocked if (given the current state) there is no possible

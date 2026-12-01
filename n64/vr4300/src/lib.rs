@@ -38,7 +38,7 @@ pub enum RequestType {
 
 #[derive(Clone, PartialEq)]
 pub struct Core {
-    pipeline: Pipeline,
+    pub pipeline: Pipeline,
     icache: ICache,
     dcache: DCache,
     itlb: ITlb,
