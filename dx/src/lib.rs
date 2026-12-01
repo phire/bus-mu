@@ -9,7 +9,7 @@ mod regfile;
 
 pub use sheet::Sheet;
 
-use crate::{node::Item, node::Line, sheet::SheetComponent};
+use crate::sheet::SheetComponent;
 
 #[derive(Clone)]
 struct LaunchConfig {
@@ -207,6 +207,7 @@ pub fn Emu(zoom: f64, scroll: (f64, f64)) -> Element {
     // let cores = use_context::<Vec<&'static dyn common::EmulationCore>>();
 
     let mut status = use_signal(|| common::Status::Paused);
+    let mut error = use_signal(|| None);
 
     let instance = use_hook(|| {
         let instance = if let Some(core) = core {
@@ -220,9 +221,23 @@ pub fn Emu(zoom: f64, scroll: (f64, f64)) -> Element {
                 let cloned = instance.clone();
 
                 spawn(async move {
-                    while let Ok(_) = updates.recv_update().await {
-                        status.set(instance.borrow().status());
-                        dioxus_core::needs_update();
+                    loop {
+                        match updates.recv_update().await {
+                            Ok(_) => {
+                                status.set(instance.borrow().status());
+                                dioxus_core::needs_update();
+                            }
+                            Err(err) => {
+                                let e = instance.borrow_mut().exit();
+                                println!("Exit result: {:?}", e);
+
+                                error.set(Some(err));
+                                status.set(common::Status::Error);
+                                dioxus_core::needs_update();
+                                break;
+                            }
+                        }
+
                     }
                 });
                 cloned
@@ -235,32 +250,43 @@ pub fn Emu(zoom: f64, scroll: (f64, f64)) -> Element {
     let i4 = instance.clone();
 
     rsx! {
-        if matches!(*status.read(), common::Status::Paused) {
-            input {
-                r#type: "button",
-                value: "continue",
-                onclick: move |_| {
-                    let _ = instance.borrow_mut().start(0);
-                },
-            }
-            input {
-                r#type: "button",
-                value: "step",
-                onclick: move |_| {
-                    let _ = i4.borrow_mut().start(1);
-                },
-            }
-        } else {
-            input {
-                r#type: "button",
-                value: "pause",
-                onclick: move |_| {
-                    let instance = i3.clone();
-                    async move {
-                        instance.borrow_mut().pause().await.unwrap();
-                    }
-                },
-            }
+        match *status.read() {
+            common::Status::Paused => rsx! {
+                input {
+                    r#type: "button",
+                    value: "continue",
+                    onclick: move |_| {
+                        let _ = instance.borrow_mut().start(0);
+                    },
+                }
+                input {
+                    r#type: "button",
+                    value: "step",
+                    onclick: move |_| {
+                        let _ = i4.borrow_mut().start(1);
+                    },
+                }
+            },
+            common::Status::Running => rsx! {
+                input {
+                    r#type: "button",
+                    value: "pause",
+                    onclick: move |_| {
+                        let instance = i3.clone();
+                        async move {
+                            instance.borrow_mut().pause().await.unwrap();
+                        }
+                    },
+                }
+            },
+            common::Status::Error => rsx! {
+                div { "Error occurred" }
+                if let Some(ref err) = *error.read() {
+                    div { "Error: {err:?}" }
+                }
+                input { r#type: "button", value: "reset" }
+            },
+            // let _ = instance.borrow_mut().reset();
         }
         SheetComponent { transform: "scale({zoom}) translate({scroll.0}px, {scroll.1}px)",
 

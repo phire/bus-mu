@@ -4,6 +4,9 @@ use super::pipeline::MemoryReq;
 
 #[derive(Eq, PartialEq, Clone, Copy, Debug)]
 pub struct CacheTag {
+    // bits 0..1 == 1 : valid
+    //           == 3 : valid, but uncached
+    // bit 2 : breakpoint
     val: u32,
 }
 impl CacheTag {
@@ -42,8 +45,13 @@ impl CacheTag {
         self.val & 0xffff_fffc
     }
 
-    pub fn is_dirty(&self) -> bool {
-        (self.val & 7) == 5
+    /// There is a breakpoint somewhere in this cacheline
+    pub fn is_breakpoint(&self) -> bool {
+        self.val & 7 == 5
+    }
+
+    pub fn clear_breakpoint(&mut self) {
+        self.val &= !0x4;
     }
 }
 
@@ -164,12 +172,17 @@ impl ICache {
         }
         self.tag[line] = tag;
     }
+
+    pub fn set_breakpoint(&mut self, line: usize) {
+        self.tag[line].val |= 4;
+    }
 }
 
 #[derive(Clone, PartialEq)]
 pub struct DCache {
     data: [[u64; 2]; 512],
     tag: [CacheTag; 512],
+    dirty: [bool; 512]
 }
 
 impl DCache {
@@ -177,6 +190,7 @@ impl DCache {
         DCache {
             data: [[0; 2]; 512],
             tag: [CacheTag::invalid(); 512],
+            dirty: [false; 512],
         }
     }
     pub fn open(&mut self, addr: u64) -> DataCacheAttempt {
@@ -222,7 +236,7 @@ impl DataCacheAttempt {
                 (true, 8) => MemoryReq::UncachedDataWriteDouble(full_physical_address, value, mask),
                 (true, _) => MemoryReq::UncachedDataWriteWord(full_physical_address, value, mask),
             }
-        } else if self.tag.is_dirty() {
+        } else if dcache.dirty[self.line as usize] {
             let flush_physical_address = self.tag.tag() | line;
             MemoryReq::DCacheReplace(
                 physical_address,
@@ -238,6 +252,7 @@ impl DataCacheAttempt {
         let dword_offset = self.offset as usize >> 3;
         let line = self.line as usize;
         mask.masked_insert(&mut dcache.data[line][dword_offset], value);
+        dcache.dirty[self.line as usize] = true;
     }
 
     pub fn read(self, dcache: &DCache) -> u64 {
@@ -250,6 +265,7 @@ impl DataCacheAttempt {
         self.tag = new_tag;
         dcache.data[self.line as usize] = data;
         dcache.tag[self.line as usize] = new_tag;
+        dcache.dirty[self.line as usize] = false;
     }
 
     pub fn offset(&self) -> u8 {

@@ -241,7 +241,7 @@ impl Instruction {
     }
 }
 
-pub fn assemble(mnenomic: &str, args: &[&str], address:u64) -> Result<u32, String> {
+pub fn assemble(mnenomic: &str, args: &[&str], _address:u64) -> Result<u32, String> {
     let Some((info, opcode)) = ASSEMBLY_LOOKUP.get(&mnenomic.to_lowercase()) else {
         return Err(format!("Unknown mnemonic: {}", mnenomic));
     };

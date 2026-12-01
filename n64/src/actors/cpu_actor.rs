@@ -59,21 +59,17 @@ impl CpuActor {
         let limit_64: u64 = limit.into();
         let mut commit_time_64: u64 = self.committed_time.into();
 
-        //println!("CpuActor::advance({}, {})", limit_64, commit_time_64);
-
         let cycles: u64 = limit_64 - commit_time_64;
 
         let mut odd = commit_time_64 & 1u64;
 
         let mut cpu_cycles = to_cpu_time(cycles, odd);
-        //assert!(cycles == to_bus_time(cpu_cycles, odd), "cycles {} != cpu_cycles {} when odd = {}", cycles, cpu_cycles, odd);
         loop {
             let result = self.cpu_core.advance(to_cpu_time(cycles, odd));
 
             let used_cycles = to_bus_time(result.cycles, odd);
             commit_time_64 += used_cycles;
             self.committed_time = commit_time_64.into();
-            //println!("core did {} ({}) cycles and returned {} at cycle {}", used_cycles, result.cycles, result.reason, commit_time_64);
             assert!(used_cycles <= cycles, "{} > {} | {}, {}", used_cycles, cycles, cpu_cycles, result.cycles);
 
             match result.reason {
@@ -91,6 +87,9 @@ impl CpuActor {
                     }
 
                     outbox.send::<CpuActor>(CpuRun {}, self.committed_time);
+                }
+                vr4300::Reason::Breakpoint => {
+                    return SchedulerResult::Terminate;
                 }
                 vr4300::Reason::BusRequest(request) => {
                     // Request over C-BUS/D-BUS
@@ -126,7 +125,7 @@ impl CpuActor {
             BusWrite32(_, address, data, _mask) => {
                 // cbus discards the mask.
                 // The cpu pipeline has already shifted the data to the correct position within an
-                // aligned 64bit double, but only the critical word is send over the SYSAD bus.
+                // aligned 64bit double, but only the critical word is sent over the SYSAD bus.
                 // We need to implement that here.
                 let shift = (!address & 0x4) * 8;
                 let word = (data >> shift) as u32;
@@ -243,7 +242,7 @@ impl CpuActor {
 
         self.bus_free = finish_time;
 
-        // Advance the CPU upto the finish time
+        // Advance the CPU up-to the finish time
         // FIXME: The vr4300 actually stalls and doesn't need to do any work...
         //        Except in caches where this request wasn't triggered by an interlock
         let catchup_result = self.advance(outbox, CpuRun {  }, finish_time);
@@ -251,11 +250,15 @@ impl CpuActor {
         if write {
             self.cpu_core.finish_write(req_type, transfers);
         } else {
-            let new_req = self.cpu_core.finish_read(req_type, data, transfers);
-
-            if let Some(new_req) = new_req {
-                assert!(self.outstanding_mem_request.is_none());
-                self.start_request(outbox, new_req, limit);
+            match self.cpu_core.finish_read(req_type, data, transfers) {
+                vr4300::FinishReadResult::Writeback(new_req) => {
+                    assert!(self.outstanding_mem_request.is_none());
+                    self.start_request(outbox, new_req, limit);
+                }
+                vr4300::FinishReadResult::Breakpoint => {
+                    return SchedulerResult::Terminate;
+                }
+                vr4300::FinishReadResult::Success => {}
             }
         }
 
@@ -350,7 +353,7 @@ impl Handler<N64Actors, c_bus::ReadFinished> for CpuActor {
     fn recv(&mut self, outbox: &mut CpuOutbox, message: c_bus::ReadFinished, time: Time, limit: Time) -> SchedulerResult {
         self.recursion = 0; // Reset recursion
 
-        // PERF: Should we put c_bus_req inside the ReadFinshed message?
+        // PERF: Should we put c_bus_req inside the ReadFinished message?
         //       That would save the None check and panic
 
         let (shift, req_type) = self.c_bus_req.take().unwrap();

@@ -36,19 +36,12 @@ pub enum MemoryReq
     UncachedDataWriteDouble(u32, u64, ByteMask8), // two transfers
 }
 
-pub enum MemoryResponce
-{
-    ICacheFill([u64; 4]),
-    DCacheFill([u64; 2]),
-    UncachedInstructionRead(u64),
-    UncachedDataRead(u64),
-    UncachedDataWrite,
-}
-
 pub enum ExitReason
 {
     Blocked, // All stages are stalled until a memory request is completed
     Stalled,
+    Breakpoint,
+    CachelineBreakpoint,
     //Stall(u8),
     Mem(MemoryReq),
 }
@@ -105,74 +98,82 @@ impl Pipeline {
     }
 
 
-    #[inline(always)]
-    pub fn memory_responce(&mut self, info: MemoryResponce, transfers: usize, icache: &mut ICache,
+    #[inline]
+    pub fn dcache_fill_responce(&mut self, data: [u64; 2], transfers: usize,
         dcache: &mut DCache) {
-        match info {
-            MemoryResponce::ICacheFill(data) => {
-                assert!(transfers == 8, "Bus state machine stalled");
+        assert!(transfers == 4, "Bus state machine stalled");
+        // TODO: critical word first timings
+        self.dc.cache_attempt.finish_fill(dcache, self.dc.tlb_tag, data);
+        self.wb.stalled = false;
+    }
 
-                // Reconstruct line/offset from program counter
-                let line = (self.pc() as usize >> 5) & 0x1ff;
-                let new_tag = self.ic.expected_tag;
+    #[inline]
+    pub fn uncached_instruction_responce(&mut self, data: u64) {
+        let shift = 8 * (!self.pc() & 0x4);
+        self.ic.cache_data = (data >> shift) as u32;
+        self.ic.cache_tag = self.ic.expected_tag;
+        self.ic.stalled = false;
+    }
 
-                icache.finish_fill(line, new_tag, data);
+    #[inline]
+    pub fn icache_fill_responce(&mut self, data: [u64; 4], icache: &mut ICache) -> u64 {
+        // Reconstruct line/offset from program counter
+        let pc = self.pc();
+        let line = (pc as usize >> 5) & 0x1ff;
+        let new_tag = self.ic.expected_tag;
 
-                self.ic.cache_data = icache.fetch(self.pc()).0;
-                self.ic.cache_tag = new_tag;
-                self.ic.stalled = false;
+        icache.finish_fill(line, new_tag, data);
+
+        self.ic.cache_data = icache.fetch(self.pc()).0;
+        self.ic.cache_tag = new_tag;
+        self.ic.stalled = false;
+
+        pc & !0xf
+    }
+
+    pub fn uncached_data_responce(&mut self, read_value: Option<u64>, transfers: usize) {
+        self.wb.stalled = false;
+        if let Some(value) = read_value {
+             if self.dc.mem_size == 8 {
+                assert!(transfers == 2, "Bus state machine stalled");
             }
-            MemoryResponce::UncachedInstructionRead(data) => {
-                let shift = 8 * (!self.pc() & 0x4);
-                self.ic.cache_data = (data >> shift) as u32;
-                self.ic.cache_tag = self.ic.expected_tag;
-                self.ic.stalled = false;
-                self.rf.ex_mode = ExMode::Nop;
-            }
-            MemoryResponce::DCacheFill(data) => {
-                assert!(transfers == 4, "Bus state machine stalled");
-                // TODO: critical word first timings
-                self.dc.cache_attempt.finish_fill(dcache, self.dc.tlb_tag, data);
-                self.wb.stalled = false;
-            }
-            MemoryResponce::UncachedDataRead(value) => {
-                if self.dc.mem_size == 8 {
-                    assert!(transfers == 2, "Bus state machine stalled");
+            let value = match self.dc.mem_mode {
+                Some(MemMode::LoadSignExtend(up, down)) => {
+                    (value.wrapping_shl(up as u32) as i64 >> down) as u64
                 }
-                let value = match self.dc.mem_mode {
-                    Some(MemMode::LoadSignExtend(up, down)) => {
-                        (value.wrapping_shl(up as u32) as i64 >> down) as u64
-                    }
-                    Some(MemMode::LoadZeroExtend(up, down)) => {
-                        value.wrapping_shl(up as u32) >> down
-                    }
-                    Some(MemMode::LoadMergeWord(align)) => {
-                        let mut temp = self.dc.alu_out;
-                        self.dc.mem_mask.masked_insert(&mut temp, value >> align);
+                Some(MemMode::LoadZeroExtend(up, down)) => {
+                    value.wrapping_shl(up as u32) >> down
+                }
+                Some(MemMode::LoadMergeWord(align)) => {
+                    let mut temp = self.dc.alu_out;
+                    self.dc.mem_mask.masked_insert(&mut temp, value >> align);
 
-                        temp as i32 as u64 // sign extend
-                    }
-                    Some(MemMode::LoadMergeDouble(align)) => {
-                        assert!(transfers == 2, "Bus state machine stalled");
-                        let mut temp = self.dc.alu_out;
-                        self.dc.mem_mask.masked_insert(&mut temp, value >> align);
+                    temp as i32 as u64 // sign extend
+                }
+                Some(MemMode::LoadMergeDouble(align)) => {
+                    assert!(transfers == 2, "Bus state machine stalled");
+                    let mut temp = self.dc.alu_out;
+                    self.dc.mem_mask.masked_insert(&mut temp, value >> align);
 
-                        temp
-                    }
-                    _ => unreachable!()
-                };
+                    temp
+                }
+                _ => unreachable!()
+            };
 
-                self.regs.write(self.dc.writeback_reg, value);
-                self.dc.writeback_reg = 0;
-                self.dc.mem_mode = None;
-                self.wb.stalled = false;
-            }
-            MemoryResponce::UncachedDataWrite => {
-                assert!(transfers == self.dc.mem_size as usize / 4 , "Bus state machine stalled");
-                self.dc.mem_mode = None;
-                self.wb.stalled = false;
-            }
+            self.regs.write(self.dc.writeback_reg, value);
+            self.dc.writeback_reg = 0;
+            self.dc.mem_mode = None;
+            self.wb.stalled = false;
+        } else {
+            // Write
+            assert!(transfers == self.dc.mem_size as usize / 4 , "Bus state machine stalled");
+            self.dc.mem_mode = None;
+            self.wb.stalled = false;
         }
+    }
+
+    pub fn bp_continue(&mut self) {
+        self.ic.cache_tag.clear_breakpoint();
     }
 
 }

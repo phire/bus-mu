@@ -201,7 +201,7 @@ impl ThreadAdapter {
         }
     }
 
-    fn exit(&mut self) -> Result<(), anyhow::Error> {
+    pub fn exit(&mut self) -> Result<(), anyhow::Error> {
         self.join
             .take()
             .expect("invalid instance state")

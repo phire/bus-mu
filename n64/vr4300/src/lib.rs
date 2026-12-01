@@ -1,4 +1,6 @@
 
+use std::collections::{HashMap, HashSet};
+
 /// The VR4300 is the main CPU of the Nintendo 64.
 ///
 /// It has an entire chip to itself, and is more-or-less an off-the-shelf part (it appears
@@ -9,8 +11,6 @@ use microtlb::ITlb;
 use pipeline::{MemoryReq, ExitReason};
 use pipeline::Pipeline;
 use common::util::ByteMask8;
-
-use self::pipeline::MemoryResponce;
 
 pub mod instructions;
 pub mod pipeline;
@@ -45,6 +45,14 @@ pub struct Core {
     //bus: SysADBus,
     queued_flush: Option<(u32, [u64; 2])>,
     count: u64,
+    breakpoints: HashSet<u64>,
+    breakpoint_cachelines: HashMap<u64, u8>,
+}
+
+pub enum FinishReadResult {
+    Success,
+    Writeback(BusRequest),
+    Breakpoint,
 }
 
 impl Core {
@@ -72,6 +80,23 @@ impl Core {
                     cycles = cycle_limit;
                     break;
                 }
+                Err(ExitReason::Breakpoint) => {
+                    return CoreRunResult {
+                        cycles,
+                        reason: Reason::Breakpoint,
+                    };
+                },
+                Err(ExitReason::CachelineBreakpoint) => {
+                    if self.breakpoints.contains(&self.pc()) {
+                        return CoreRunResult {
+                            cycles,
+                            reason: Reason::Breakpoint,
+                        };
+                    } else {
+                        self.pipeline.bp_continue();
+                        continue;
+                    }
+                },
                 Err(ExitReason::Mem(mem)) => {
                     match mem {
                         MemoryReq::ICacheFill(addr) => {
@@ -128,71 +153,94 @@ impl Core {
     }
 
     #[inline(always)]
-    pub fn finish_read(&mut self, request_type: RequestType, data: &[u64], transfers: usize) -> Option<BusRequest> {
-        let mut mem_req = None;
-        let response = match request_type {
+    pub fn finish_read(&mut self, request_type: RequestType, data: &[u64], transfers: usize) -> FinishReadResult {
+        match request_type {
             RequestType::UncachedInstructionRead => {
                 // let addr = self.pipeline.pc();
                 // let word = (data[0] >> (8 * (!addr & 4))) as u32;
                 // let (inst, _inst_info) = instructions::decode(word);
                 // println!("(uncached) {:04x}: {:08x}    {}", addr, word, inst.disassemble(addr as u64));
                 self.count += 1;
-                MemoryResponce::UncachedInstructionRead(data[0])
+                self.pipeline.uncached_instruction_responce(data[0]);
+                if self.breakpoints.contains(&self.pipeline.pc()) {
+                    return FinishReadResult::Breakpoint;
+                }
             }
             RequestType::DCacheFill => {
-                mem_req = self.queued_flush.take().map(|(addr, data)| {
-                    BusRequest::BusWrite128(RequestType::DCacheWriteback, addr, data)
-                });
-
-                MemoryResponce::DCacheFill(data.try_into().unwrap())
+                self.pipeline.dcache_fill_responce(data.try_into().unwrap(), transfers, &mut self.dcache);
+                if let Some((addr, data)) = self.queued_flush.take() {
+                    return FinishReadResult::Writeback(
+                        BusRequest::BusWrite128(RequestType::DCacheWriteback, addr, data)
+                    );
+                }
             }
             RequestType::UncachedDataRead => {
-                MemoryResponce::UncachedDataRead(data[0])
+                self.pipeline.uncached_data_responce(Some(data[0]), transfers);
             }
             RequestType::ICacheFill => {
-                MemoryResponce::ICacheFill(data.try_into().unwrap())
+                assert!(transfers == 8, "Bus state machine stalled");
+                let va = self.pipeline.icache_fill_responce(data.try_into().unwrap(), &mut self.icache);
+
+                if self.breakpoint_cachelines.contains_key(&va) {
+                    let line = (va as usize >> 5) & 0x1ff;
+                    self.icache.set_breakpoint(line);
+                }
             }
             _ => unreachable!(),
         };
 
-        self.pipeline.memory_responce(
-            response,
-            transfers,
-            &mut self.icache,
-            &mut self.dcache,
-        );
-
-        mem_req
+        FinishReadResult::Success
     }
 
     #[inline(always)]
     pub fn finish_write(&mut self, request_type: RequestType, words: usize) {
-        let response = match request_type {
-            RequestType::UncachedWrite => {
-                MemoryResponce::UncachedDataWrite
-            }
-            _ => unreachable!(),
-        };
-        self.pipeline.memory_responce(
-            response,
-            words,
-            &mut self.icache,
-            &mut self.dcache,
-        )
+        match request_type {
+            RequestType::UncachedWrite => self.pipeline.uncached_data_responce(None, words),
+            RequestType::DCacheWriteback => { } // Don't think we need to do anything here.
+            _ => unreachable!()
+        }
     }
+
+    pub fn add_breakpoint(&mut self, addr: u64) {
+        self.breakpoints.insert(addr);
+        let line = self.breakpoint_cachelines
+            .entry(addr & !0x1f)
+            .or_default();
+        *line += 1;
+    }
+
+    pub fn remove_breakpoint(&mut self, addr: u64) {
+        self.breakpoints.remove(&addr);
+        let cacheline = addr & !0x1f;
+        if let Some(line) = self.breakpoint_cachelines.
+        get_mut(&cacheline) {
+            *line -= 1;
+            if *line == 0 {
+                self.breakpoint_cachelines.remove(&cacheline);
+            }
+        }
+    }
+
 
 }
 
 impl Default for Core {
     fn default() -> Self {
-        Core {
+        let mut core = Core {
             pipeline: pipeline::create(),
             icache: ICache::new(),
             dcache: DCache::new(),
             itlb: ITlb::new(),
             queued_flush: None,
             count: 0,
+            breakpoints: HashSet::new(),
+            breakpoint_cachelines: HashMap::new(),
+        };
+        for i in 0xffff_ffff_80000000..0xffffffff_800001c8 {
+            core.add_breakpoint(i);
         }
+
+        core
     }
 }
 
@@ -206,6 +254,7 @@ impl Drop for Core {
 pub enum Reason {
     Limited,
     SyncRequest,
+    Breakpoint,
     BusRequest(BusRequest),
 }
 
@@ -267,6 +316,7 @@ impl std::fmt::Display for Reason {
             Reason::Limited => write!(f, "Limited"),
             Reason::SyncRequest => write!(f, "SyncRequest"),
             Reason::BusRequest(req) => write!(f, "{}", req),
+            Reason::Breakpoint => write!(f, "Breakpoint"),
         }
     }
 }
