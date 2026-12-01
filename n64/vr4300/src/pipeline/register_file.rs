@@ -9,6 +9,7 @@ pub struct RegisterFile {
     pub alu_b: u64,
     pub temp: u64, // Either result of jump calculation, or value to store
     pub writeback_reg: u8,
+    pub inst: RType,
     pub ex_mode: ExMode,
 }
 
@@ -41,7 +42,11 @@ impl RegisterFile {
         debug_assert!(ic.cache_tag == ic.expected_tag);
         debug_assert!(ic.expected_tag.is_valid());
 
-        run_regfile(ic.cache_data, self, regs);
+        let inst = ic.cache_data;
+
+        self.inst = RType::from_bytes(inst.to_le_bytes());
+
+        run_regfile(inst, self, regs);
 
         self.next_pc = ex.next_pc + 4;
     }
@@ -77,6 +82,14 @@ impl RegisterFile {
 
             return Some(ExitReason::Mem(MemoryReq::ICacheFill(physical_address)));
         }
+    }
+
+    // Only called after a load interlock has been resolved
+    // FIXME: This is a hack to deal with the fact that bypassing really should happen in the EX stage
+    //        But I currently have it happening in RF, so I need to do a fixup after load interlock.
+    // PERF:  I don't want to refactor this without performance benchmarks.
+    pub fn fixup_cycle(&mut self, regfile: &mut RegFile) {
+        run_regfile(self.inst.into(), self, regfile);
     }
 }
 
@@ -203,6 +216,7 @@ impl Default for RegisterFile {
             temp: 0,
             writeback_reg: 0,
             ex_mode: ExMode::Nop,
+            inst: RType::from_bytes(0u32.to_le_bytes()),
         }
     }
 }

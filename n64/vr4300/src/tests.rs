@@ -1,5 +1,6 @@
 
 use super::*;
+use assert_hex::*;
 
 #[test]
 fn test_assemble_instruction() {
@@ -30,6 +31,7 @@ fn run_pipeline(insts: &[u32], data: HashMap<u32, u64>) -> Pipeline {
 
         match result {
             Ok(()) => continue,
+            Err(ExitReason::Stalled) => continue,
             Err(ExitReason::Mem(MemoryReq::UncachedInstructionRead(pc))) => {
                 let index = ((pc >> 2) & 0xfff) as usize;
                 if index >= insts.len() {
@@ -44,10 +46,10 @@ fn run_pipeline(insts: &[u32], data: HashMap<u32, u64>) -> Pipeline {
                 pipeline.dcache_fill_responce( data, 2, &mut dcache);
             },
             Err(ExitReason::Mem(MemoryReq::UncachedDataReadWord(addr))) => {
-                let val = *data.get(&addr).unwrap_or(&0);
+                let val = *data.get(&(addr & !0x7)).unwrap_or(&0);
                 pipeline.uncached_data_responce(Some(val), 1);
             }
-            Err(_) => panic!("Unexpected error during pipeline cycle"),
+            Err(e) => panic!("Unexpected exit reason: {:?}", e),
         }
 
         // if pipeline.dc.writeback_reg != 0 {
@@ -67,8 +69,8 @@ fn test_bypassing_ex() {
 
     let pipeline = run_pipeline(&code, HashMap::new());
 
-    assert!(pipeline.regs.regs[1] == 0x10);
-    assert!(pipeline.regs.regs[2] == 0x30);
+    assert_eq_hex!(pipeline.regs.regs[1], 0x10);
+    assert_eq_hex!(pipeline.regs.regs[2], 0x30);
 }
 
 #[test]
@@ -82,12 +84,45 @@ fn test_bypassing_dc() {
 
     let pipeline = run_pipeline(&code, HashMap::new());
 
-    assert!(pipeline.regs.regs[1] == 0x10);
-    assert!(pipeline.regs.regs[2] == 0x30);
+    assert_eq_hex!(pipeline.regs.regs[1], 0x10);
+    assert_eq_hex!(pipeline.regs.regs[2], 0x30);
 
 }
 
 #[test]
-fn read_uncached() {
+fn load_uncached() {
+    let code = [
+        i("lw $1, 4($0)"),
+        i("lw $2, 0($0)"),
+        0, 0, 0, 0,
+    ];
 
+    let mut mem = HashMap::new();
+    mem.insert(0, 0x1234_5678_9abc_def0);
+
+
+    let pipeline = run_pipeline(&code, mem);
+
+    assert_eq_hex!(pipeline.regs.regs[1] as u32, 0x9abc_def0);
+    assert_eq_hex!(pipeline.regs.regs[2] as u32, 0x1234_5678);
+}
+#[test]
+fn load_interlock() {
+    let code = [
+        i("lw $1, 0($0)"),
+        i("addi $2, $1, 0x20"),
+        i("addi $3, $1, 0x50"),
+        0, 0, 0, 0,
+    ];
+
+
+    let mut mem = HashMap::new();
+    mem.insert(0, 0x0000_0f00_0000_0000);
+
+    let pipeline = run_pipeline(&code, mem);
+
+
+    assert_eq_hex!(pipeline.regs.regs[1], 0xf00, "load failed");
+    assert_eq_hex!(pipeline.regs.regs[3], 0xf50, "no interlock needed for $3");
+    assert_eq_hex!(pipeline.regs.regs[2], 0xf20, "load interlock failed");
 }

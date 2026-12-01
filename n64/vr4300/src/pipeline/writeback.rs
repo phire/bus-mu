@@ -9,6 +9,7 @@ use super::data_cache::DataCache;
 #[derive(Clone, PartialEq)]
 pub struct WriteBack {
     pub stalled: bool,
+    pub out_value: u64,
 }
 
 impl WriteBack {
@@ -102,6 +103,7 @@ impl WriteBack {
 
         // Register file writeback
         regs.write(dc.writeback_reg, value);
+        self.out_value = value;
 
         Ok(())
     }

@@ -24,7 +24,7 @@ pub struct JType {
 }
 
 #[bitfield(bits = 32)]
-#[derive(Debug, Copy, Clone)]
+#[derive(Debug, Copy, Clone, PartialEq)]
 pub struct RType {
     pub funct: B6,
     pub sa: B5,

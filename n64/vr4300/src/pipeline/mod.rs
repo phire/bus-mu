@@ -25,6 +25,7 @@ pub struct Pipeline {
 }
 
 
+#[derive(Debug)]
 pub enum MemoryReq
 {
     ICacheFill(u32),
@@ -37,6 +38,7 @@ pub enum MemoryReq
     UncachedDataWriteDouble(u32, u64, ByteMask8), // two transfers
 }
 
+#[derive(Debug)]
 pub enum ExitReason
 {
     Blocked, // All stages are stalled until a memory request is completed
@@ -97,14 +99,15 @@ impl Pipeline {
         }
 
         // Stage 4: DataCache
-        if !self.ex.load_interlock {
+        if self.ex.load_interlock {
+            self.regs.ex_bypass.set(self.ex.writeback_reg, self.wb.out_value);
+            self.rf.fixup_cycle(&mut self.regs);
+        } else {
             self.dc.cycle(&self.ex, dcache);
 
             // Check for memory read hazards
             if self.ex.mem_mode.is_some() && self.ex.writeback_reg != 0 {
-                let inst_word = self.ic.cache_data;
-                let r: RType = RType::from_bytes(inst_word.to_le_bytes());
-                if self.ex.writeback_reg == r.rs() || self.ex.writeback_reg == r.rt() {
+                if self.ex.writeback_reg == self.rf.inst.rs() || self.ex.writeback_reg == self.rf.inst.rt() {
                     self.ex.load_interlock = true;
                     return Err(ExitReason::Stalled);
                 }
@@ -190,8 +193,9 @@ impl Pipeline {
             };
 
             self.regs.write(self.dc.writeback_reg, value);
-            self.dc.writeback_reg = 0;
-            self.dc.mem_mode = None;
+            self.dc.alu_out = value;
+            self.dc.has_work = false;
+            self.wb.out_value = value;
         } else {
             // Write
             assert!(transfers == self.dc.mem_size as usize / 4 , "Bus state machine stalled");
@@ -224,6 +228,7 @@ pub fn create() -> Pipeline {
         },
         wb: WriteBack{
             stalled: false,
+            out_value: 0,
         },
         regs: RegFile::new(),
         blocked: false,
