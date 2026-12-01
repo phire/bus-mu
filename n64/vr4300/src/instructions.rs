@@ -196,11 +196,6 @@ impl Instruction {
                         MIPS_REG_NAMES[i.rs() as usize]
                     ));
                 }
-                // LUI (Load Upper Immediate) is a special case
-                LoadUpper => {
-                    let imm = (i.imm() as u32) << 16;
-                    args.push(format!("{:#x}", imm as i32));
-                }
                 // Shift by immediate
                 ShiftImm(_) => {
                     args.push(MIPS_REG_NAMES[r.rt() as usize].to_owned());
@@ -213,7 +208,7 @@ impl Instruction {
                     args.push(format!("{:#x}", target));
                 }
                 // These don't have any arguments
-                ZeroArg(_) | MoveFrom(_) => {}
+                ZeroArg(_) | MoveFrom(_) | LoadUpper => {}
             }
 
             // handle basic immediate formats
@@ -333,7 +328,7 @@ pub fn assemble(mnenomic: &str, args: &[&str], _address:u64) -> Result<u32, Stri
     match form {
         // One Reg
         RegImm(_) | BranchReg | RegImmBranch(_) | RegImmTrap(_)
-        | RegImmTrapSigned(_) | JReg(_) | JRegLink(_) | MoveTo(_) | LoadUpper => {
+        | RegImmTrapSigned(_) | JReg(_) | JRegLink(_) | MoveTo(_) => {
             inst.set_rs(parse_gpr(args_iter.next().ok_or("Missing rs arg")?)?);
         }
         // Two Regs
@@ -378,7 +373,7 @@ pub fn assemble(mnenomic: &str, args: &[&str], _address:u64) -> Result<u32, Stri
             inst = j.into();
         }
         // These don't have any arguments
-        ZeroArg(_) | MoveFrom(_) => {}
+        ZeroArg(_) | MoveFrom(_) | LoadUpper => {}
     }
 
     let mut i: IType = inst.into();
@@ -492,7 +487,6 @@ pub enum Form {
 pub enum ImmType {
     Unsinged,
     Signed,
-    SignedUpper,
     PcOffset,
     Offset,
 }
@@ -520,8 +514,7 @@ impl Form {
         match self {
             BranchReg | BranchRegReg | RegImmBranch(_) => Some(ImmType::PcOffset),
             RegImm(false) | RegImmTrap(_) => Some(ImmType::Unsinged),
-            RegImm(true) | RegImmTrapSigned(_) => Some(ImmType::Signed),
-            LoadUpper => Some(ImmType::SignedUpper),
+            RegImm(true) | RegImmTrapSigned(_) | LoadUpper => Some(ImmType::Signed),
             LoadBaseImm | StoreBaseImm | LoadFpuBaseImm | StoreFpuBaseImm | Cache => Some(ImmType::Offset),
             _ => None,
         }
