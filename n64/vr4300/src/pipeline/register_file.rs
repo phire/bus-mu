@@ -36,72 +36,48 @@ pub enum RfMode {
 impl RegisterFile {
 
     #[inline(always)]
-    pub fn cycle(&mut self, ic: &mut InstructionCache, ex: &Execute, regs: &mut RegFile, writeback_has_work: bool) -> Result<(), ExitReason> {
+    pub fn cycle(&mut self, ic: &InstructionCache, ex: &Execute, regs: &mut RegFile) {
+        // Only called on icache hit
+        debug_assert!(ic.cache_tag == ic.expected_tag);
+        debug_assert!(ic.expected_tag.is_valid());
+
+        run_regfile(ic.cache_data, self, regs);
+
+        self.next_pc = ex.next_pc + 4;
+    }
+
+    #[inline]
+    pub fn check_ic(&self, ic: &mut InstructionCache) -> Option<ExitReason> {
         // First we check the result of the Instruction Cache stage
         // ICache always returns an instruction, but it might be the wrong one
         // The only way to know is to check the output of ITLB matches the tag ICache returned
 
-        // PERF: How to we tell the compiler this first case is the most likely?
         if ic.cache_tag == ic.expected_tag {
-            debug_assert!(ic.stalled == false);
-            debug_assert!(ic.expected_tag.is_valid());
-
-            regs.bypass(
-                ex.writeback_reg,
-                match ex.mem_mode {
-                    Some(_) => Some(ex.alu_out),
-                    None => None
-                });
-
-            // ICache hit. We can continue with the rest of this stage
-            run_regfile(ic.cache_data, self, regs);
-
-            if regs.hazard_detected() {
-                // regfile detected a hazard (register value is dependent on memory load)
-                // The output of this stage is invalid, but we will retry next cycle
-                self.ex_mode = ExMode::Nop;
-                return Err(ExitReason::Stalled);
-            }
-
-            self.next_pc = ex.next_pc + 4;
-
-        } else if !ic.stalled && ic.cache_tag != ic.expected_tag {
-            // PERF: Can we tell the compiler this block is more likely than the next?
-
-            debug_assert!(ic.expected_tag.is_valid());
-            ic.stalled = true;
-            self.ex_mode = ExMode::Nop;
-
-            let req = if ic.expected_tag.is_uncached() {
-                let lower_bits = (self.next_pc as u32) & 0xfff;
-                // Do an uncached instruction fetch
-                MemoryReq::UncachedInstructionRead(ic.expected_tag.tag() | lower_bits)
-            } else {
-                let cache_line = (self.next_pc as u32) & 0x0000_3fe0;
-                let physical_address = ic.expected_tag.tag() | cache_line;
-
-                MemoryReq::ICacheFill(physical_address)
-            };
-
-            return Err(ExitReason::Mem(req));
-        } else if ic.stalled {
-            // We should be able to get away with a simplified blocked check here
-            if !writeback_has_work {
-                return Err(ExitReason::Blocked);
-            } else {
-                return Err(ExitReason::Stalled);
-            }
-        } else {
-            debug_assert!(!ic.expected_tag.is_valid());
-
-            // ITLB missed. We need to query the Joint-TLB for a result
-            todo!("JTLB lookup");
-            //return ExitReason::Ok;
+            return None;
         }
 
-        Ok(())
-    }
+        if !ic.expected_tag.is_valid() {
+            todo!("JTLB lookup");
+        }
 
+        if ic.expected_tag.is_uncached() {
+            let lower_bits = (self.next_pc as u32) & 0xfff;
+            // Do an uncached instruction fetch
+            return Some(ExitReason::Mem(MemoryReq::UncachedInstructionRead(ic.expected_tag.tag() | lower_bits)));
+        } else {
+            if ic.cache_tag.is_breakpoint()  {
+                ic.cache_tag.clear_breakpoint();
+
+                if ic.cache_tag == ic.expected_tag {
+                    return Some(ExitReason::CachelineBreakpoint);
+                }
+            }
+            let cache_line = (self.next_pc as u32) & 0x0000_3fe0;
+            let physical_address = ic.expected_tag.tag() | cache_line;
+
+            return Some(ExitReason::Mem(MemoryReq::ICacheFill(physical_address)));
+        }
+    }
 }
 
 

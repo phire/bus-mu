@@ -20,6 +20,7 @@ pub struct Execute {
     pub ll_addr: u64,
 
     pub subinstruction_cycle: u32,
+    pub load_interlock: bool,
 }
 
 impl Default for Execute {
@@ -38,6 +39,7 @@ impl Default for Execute {
             hilo: [0, 0],
             ll_bit: false,
             ll_addr: 0,
+            load_interlock: false,
         }
     }
 }
@@ -47,6 +49,7 @@ impl Execute {
     pub fn cycle(&mut self, rf: &RegisterFile) -> Result<(), ExitReason> {
         self.mem_mode = None;
         self.writeback_reg = 0;
+        self.load_interlock = false;
 
         // PERF: we might be able to move this skip logic into the jump table
         if self.skip_next {

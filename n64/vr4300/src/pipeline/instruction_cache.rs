@@ -9,7 +9,6 @@ pub struct InstructionCache {
     pub cache_data: u32,
     pub cache_tag: CacheTag,
     pub expected_tag: CacheTag,
-    pub stalled: bool,
 }
 
 impl Default for InstructionCache {
@@ -20,7 +19,6 @@ impl Default for InstructionCache {
             // Start with the first instruction fetch already started.
             // Otherwise the RF stage will incorrectly start a ITLB miss on the first cycle
             expected_tag: CacheTag::new_uncached(super::RESET_PC as u32 & 0x1fff_ffff),
-            stalled: false,
         }
     }
 }

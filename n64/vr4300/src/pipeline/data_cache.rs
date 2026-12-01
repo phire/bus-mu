@@ -26,11 +26,12 @@ pub struct DataCache {
     pub mem_mode: Option<MemMode>,
     pub mem_size: u8,
     pub mem_mask: ByteMask8,
+    pub has_work: bool,
 }
 
 impl DataCache {
     #[inline(always)]
-    pub fn cycle(&mut self, ex: &Execute, dcache: &mut DCache, writeback_has_work: &mut bool) -> Result<(), ExitReason> {
+    pub fn cycle(&mut self, ex: &Execute, dcache: &mut DCache) {
         // Clear previous op
         self.mem_mode = None;
         self.writeback_reg = 0;
@@ -50,9 +51,7 @@ impl DataCache {
             self.mem_mode = ex.mem_mode;
             self.mem_size = ex.mem_size;
             self.mem_mask = ex.mem_mask;
-            *writeback_has_work = true;
+            self.has_work = true;
         }
-
-        Ok(())
     }
 }

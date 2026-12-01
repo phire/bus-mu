@@ -8,19 +8,20 @@ pub mod writeback;
 use common::util::ByteMask8;
 
 use crate::{
-    DCache, cache::{CacheTag, DataCacheAttempt, ICache}, microtlb::ITlb, regfile::RegFile
+    DCache, cache::{CacheTag, DataCacheAttempt, ICache}, instructions::RType, microtlb::ITlb, regfile::RegFile
 };
 
 use self::{instruction_cache::InstructionCache, register_file::RegisterFile, execute::{Execute, ExMode}, data_cache::{DataCache, MemMode}, writeback::WriteBack};
 
 #[derive(Clone, PartialEq)]
 pub struct Pipeline {
-    ic: InstructionCache,
-    rf: RegisterFile,
-    ex: Execute,
-    dc: DataCache,
-    wb: WriteBack,
+    pub ic: InstructionCache,
+    pub rf: RegisterFile,
+    pub ex: Execute,
+    pub dc: DataCache,
+    pub wb: WriteBack,
     pub(crate) regs: RegFile,
+    pub blocked: bool,
 }
 
 
@@ -54,17 +55,20 @@ impl Pipeline {
     }
 
     /// The pipeline is blocked if (given the current state) there is no possible
-    pub fn blocked(&self) -> bool {
-        if self.wb.stalled {
-            // Easy case, WB is stalled, so the entire pipeline is blocked
-            return true;
-        }
-        let wb_has_work = self.dc.mem_mode.is_some() || self.dc.writeback_reg != 0;
-        let dc_has_work = self.ex.mem_mode.is_some() || self.ex.writeback_reg != 0;
-        let ex_has_work = match self.rf.ex_mode { ExMode::Nop => false, _ => true };
+    // pub fn blocked(&self) -> bool {
+    //     if self.wb.stalled {
+    //         // Easy case, WB is stalled, so the entire pipeline is blocked
+    //         return true;
+    //     }
+    //     let wb_has_work = self.dc.mem_mode.is_some() || self.dc.writeback_reg != 0;
+    //     let dc_has_work = self.ex.mem_mode.is_some() || self.ex.writeback_reg != 0;
+    //     let ex_has_work = match self.rf.ex_mode { ExMode::Nop => false, _ => true };
 
-        // Otherwise we are blocked if ic is stalled and nothing else has work
-        return self.ic.stalled && !(wb_has_work || dc_has_work || ex_has_work);
+    //     // Otherwise we are blocked if ic is stalled and nothing else has work
+    //     return self.ic.stalled && !(wb_has_work || dc_has_work || ex_has_work);
+    // }
+    pub fn blocked(&self) -> bool {
+        self.blocked
     }
 
     pub fn cycle(
@@ -75,21 +79,46 @@ impl Pipeline {
     ) -> Result<(), ExitReason> {
         // We evaluate the pipeline in reverse order.
         // So each stage can use the previous stage's output before it's overwritten
-        // This also allows us to stall the pipeline by returning early.
+
+        // But before we proceed with the rest, we need to be sure they will all succeed
+
+        if let Some(reason) = self.rf.check_ic(&mut self.ic) {
+            return Err(reason);
+        }
+        if self.ex.subinstruction_cycle != 0 {
+            self.ex.subinstruction_cycle -= 1;
+            return Err(ExitReason::Stalled);
+        }
 
         // Stage 5: WriteBack
-        self.wb.cycle(&self.dc, dcache, &mut self.regs)?;
-        let mut writeback_has_work = false;
+        if self.dc.has_work {
+            self.wb.cycle(&self.dc, dcache, &mut self.regs)?;
+            self.dc.has_work = false;
+        }
 
         // Stage 4: DataCache
-        self.dc.cycle(&self.ex, dcache, &mut writeback_has_work)?;
+        if !self.ex.load_interlock {
+            self.dc.cycle(&self.ex, dcache);
+
+            // Check for memory read hazards
+            if self.ex.mem_mode.is_some() && self.ex.writeback_reg != 0 {
+                let inst_word = self.ic.cache_data;
+                let r: RType = RType::from_bytes(inst_word.to_le_bytes());
+                if self.ex.writeback_reg == r.rs() || self.ex.writeback_reg == r.rt() {
+                    self.ex.load_interlock = true;
+                    return Err(ExitReason::Stalled);
+                }
+            }
+        }
 
         // Stage 3: Execute
         self.ex.cycle(&self.rf)?;
 
+        self.regs.dc_bypass.set(self.dc.writeback_reg, self.dc.alu_out);
+        self.regs.ex_bypass.set(self.ex.writeback_reg, self.ex.alu_out);
+
         // Stage 2: Register File read
-        // Fixme: ic shouldn't need to be borrowed mutably
-        self.rf.cycle(&mut self.ic, &self.ex, &mut self.regs, writeback_has_work)?;
+        self.rf.cycle(&self.ic, &self.ex, &mut self.regs);
 
         // Stage 1: Instruction Cache
         self.ic.cycle(icache, itlb, &self.rf);
@@ -112,7 +141,7 @@ impl Pipeline {
         let shift = 8 * (!self.pc() & 0x4);
         self.ic.cache_data = (data >> shift) as u32;
         self.ic.cache_tag = self.ic.expected_tag;
-        self.ic.stalled = false;
+        self.blocked = false;
     }
 
     #[inline]
@@ -126,13 +155,13 @@ impl Pipeline {
 
         self.ic.cache_data = icache.fetch(self.pc()).0;
         self.ic.cache_tag = new_tag;
-        self.ic.stalled = false;
+        self.blocked = false;
 
         pc & !0xf
     }
 
     pub fn uncached_data_responce(&mut self, read_value: Option<u64>, transfers: usize) {
-        self.wb.stalled = false;
+        self.blocked = false;
         if let Some(value) = read_value {
              if self.dc.mem_size == 8 {
                 assert!(transfers == 2, "Bus state machine stalled");
@@ -163,12 +192,10 @@ impl Pipeline {
             self.regs.write(self.dc.writeback_reg, value);
             self.dc.writeback_reg = 0;
             self.dc.mem_mode = None;
-            self.wb.stalled = false;
         } else {
             // Write
             assert!(transfers == self.dc.mem_size as usize / 4 , "Bus state machine stalled");
             self.dc.mem_mode = None;
-            self.wb.stalled = false;
         }
     }
 
@@ -193,10 +220,12 @@ pub fn create() -> Pipeline {
             mem_mode: None,
             mem_size: 0,
             mem_mask: Default::default(),
+            has_work: false,
         },
         wb: WriteBack{
             stalled: false,
         },
         regs: RegFile::new(),
+        blocked: false,
     }
 }
