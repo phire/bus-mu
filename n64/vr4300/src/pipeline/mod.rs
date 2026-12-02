@@ -164,12 +164,14 @@ impl Pipeline {
         pc & !0xf
     }
 
+    #[inline]
     pub fn uncached_data_responce(&mut self, read_value: Option<u64>, transfers: usize) {
         self.blocked = false;
+        self.dc.has_work = false;
+        let expected_transfers = if self.dc.mem_size == 8 { 2 } else { 1 };
+        assert!(transfers == expected_transfers, "Bus state machine stalled");
+
         if let Some(value) = read_value {
-             if self.dc.mem_size == 8 {
-                assert!(transfers == 2, "Bus state machine stalled");
-            }
             let value = match self.dc.mem_mode {
                 Some(MemMode::LoadSignExtend(up, down)) => {
                     (value.wrapping_shl(up as u32) as i64 >> down) as u64
@@ -195,12 +197,7 @@ impl Pipeline {
 
             self.regs.write(self.dc.writeback_reg, value);
             self.dc.alu_out = value;
-            self.dc.has_work = false;
             self.wb.out_value = value;
-        } else {
-            // Write
-            assert!(transfers == self.dc.mem_size as usize / 4 , "Bus state machine stalled");
-            self.dc.mem_mode = None;
         }
     }
 

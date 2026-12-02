@@ -62,6 +62,7 @@ impl ToDwords for &str {
 
 trait MemoryWriter {
     fn write(&mut self, addr: u32, data: impl ToDwords);
+    fn open(&mut self, addr: u32) -> &mut u64;
 }
 
 impl MemoryWriter for HashMap<u32, u64> {
@@ -71,15 +72,27 @@ impl MemoryWriter for HashMap<u32, u64> {
             self.insert(addr + (i as u32) * 8, *dword);
         }
     }
+    fn open(&mut self, addr: u32) -> &mut u64 {
+        assert!(addr & 0x7 == 0, "Address must be 8-byte aligned");
+        self.entry(addr).or_insert(0)
+    }
 }
 
-fn run_pipeline(insts: &[u32], data: HashMap<u32, u64>) -> Pipeline {
+struct RunResult {
+    pub pipeline: Pipeline,
+    pub icache: ICache,
+    pub dcache: DCache,
+    pub itlb: ITlb,
+    pub mem: HashMap<u32, u64>,
+}
+
+fn run_pipeline(insts: &[u32], mut mem: HashMap<u32, u64>) -> RunResult {
     let mut pipeline = pipeline::create();
     let mut icache = ICache::new();
     let mut dcache = DCache::new();
     let mut itlb = ITlb::new();
 
-    for (addr, _) in data.iter() {
+    for (addr, _) in mem.iter() {
         assert!(addr & 0x7 == 0, "Address must be 8-byte aligned");
     }
 
@@ -99,23 +112,34 @@ fn run_pipeline(insts: &[u32], data: HashMap<u32, u64>) -> Pipeline {
             },
             Err(ExitReason::Mem(MemoryReq::DCacheFill(addr))) => {
                 assert!(addr & 0xf == 0, "Address must be 16-byte aligned");
-                let data = [*data.get(&addr).unwrap_or(&0), *data.get(&(addr + 8)).unwrap_or(&0)];
+                let data = [*mem.get(&addr).unwrap_or(&0), *mem.get(&(addr + 8)).unwrap_or(&0)];
                 pipeline.dcache_fill_responce( data, 4, &mut dcache);
             },
             Err(ExitReason::Mem(MemoryReq::UncachedDataReadWord(addr))) => {
-                let val = *data.get(&(addr & !0x7)).unwrap_or(&0);
+                let val = *mem.get(&(addr & !0x7)).unwrap_or(&0);
                 pipeline.uncached_data_responce(Some(val), 1);
-            }
+            },
+            Err(ExitReason::Mem(MemoryReq::UncachedDataWriteDouble(addr, val, mask))) => {
+                mask.masked_insert(mem.open(addr), val);
+
+                pipeline.uncached_data_responce(None, 2);
+            },
+            Err(ExitReason::Mem(MemoryReq::UncachedDataWriteWord(addr, val, mask))) => {
+                assert!(addr & 0x3 == 0, "Address must be 4-byte aligned");
+                mask.masked_insert(mem.open(addr & !0x7), val);
+                pipeline.uncached_data_responce(None, 1);
+            },
             Err(ExitReason::Mem(MemoryReq::ICacheFill(addr))) => {
                 assert!(addr & 0x1f == 0, "Address must be 32-byte aligned");
                 let data = [
-                    *data.get(&addr).unwrap_or(&0),
-                    *data.get(&(addr + 8)).unwrap_or(&0),
-                    *data.get(&(addr + 16)).unwrap_or(&0),
-                    *data.get(&(addr + 24)).unwrap_or(&0),
+                    *mem.open(addr),
+                    *mem.open(addr + 8),
+                    *mem.open(addr + 16),
+                    *mem.open(addr + 24),
                 ];
                 pipeline.icache_fill_responce(data, &mut icache);
             }
+
             Err(e) => panic!("Unexpected exit reason: {:?}", e),
         }
 
@@ -123,7 +147,15 @@ fn run_pipeline(insts: &[u32], data: HashMap<u32, u64>) -> Pipeline {
         //     println!("  writing {:x} to ${}", pipeline.dc.alu_out, pipeline.dc.writeback_reg);
         // }
     }
-    pipeline
+
+    RunResult {
+        pipeline,
+        icache,
+        dcache,
+        itlb,
+        mem,
+    }
+
 }
 
 #[test]
@@ -134,7 +166,7 @@ fn test_bypassing_ex() {
         0, 0, 0
     ];
 
-    let pipeline = run_pipeline(&code, HashMap::new());
+    let RunResult { pipeline, ..} = run_pipeline(&code, HashMap::new());
 
     assert_eq_hex!(pipeline.regs.regs[1], 0x10);
     assert_eq_hex!(pipeline.regs.regs[2], 0x30);
@@ -149,7 +181,7 @@ fn test_bypassing_dc() {
         0, 0, 0, 0, 0,
     ];
 
-    let pipeline = run_pipeline(&code, HashMap::new());
+    let RunResult { pipeline, ..} = run_pipeline(&code, HashMap::new());
 
     assert_eq_hex!(pipeline.regs.regs[1], 0x10);
     assert_eq_hex!(pipeline.regs.regs[2], 0x30);
@@ -168,7 +200,7 @@ fn load_uncached() {
     mem.insert(0, 0x1234_5678_9abc_def0);
 
 
-    let pipeline = run_pipeline(&code, mem);
+    let RunResult { pipeline, ..} = run_pipeline(&code, mem);
 
     assert_eq_hex!(pipeline.regs.regs[1] as u32, 0x9abc_def0);
     assert_eq_hex!(pipeline.regs.regs[2] as u32, 0x1234_5678);
@@ -187,7 +219,7 @@ fn load_interlock() {
     mem.insert(0, 0x0000_0f00_0000_0000);
     mem.write(0, 0xf00u32);
 
-    let pipeline = run_pipeline(&code, mem);
+    let RunResult { pipeline, ..} = run_pipeline(&code, mem);
 
 
     assert_eq_hex!(pipeline.regs.regs[1], 0xf00, "load failed");
@@ -208,22 +240,24 @@ fn load_cached() {
     mem.write(0, 0x1234_5678_9abc_def0_u64);
 
 
-    let pipeline = run_pipeline(&code, mem);
+    let RunResult { pipeline, ..} = run_pipeline(&code, mem);
 
     assert_eq_hex!(pipeline.regs.regs[1] as u32, 0x9abc_def0);
     assert_eq_hex!(pipeline.regs.regs[2] as u32, 0x1234_5678);
 }
 
-#[test]
-fn execute_cached() {
-    let code = [
+fn reset_stub() -> [u32; 8] {
+    return [
         i("lui $8, 0x8001"),
         i("jalr $8"),
         i("nop"),
         i("li $9, 0xef"),
         0, 0, 0, 0,
     ];
+}
 
+#[test]
+fn execute_cached() {
     let mut mem = HashMap::new();
     mem.write(0x10000, "
         li $1, 0x20\n
@@ -235,8 +269,24 @@ fn execute_cached() {
         nop\n
     ");
 
-    let pipeline = run_pipeline(&code, mem);
+    let RunResult { pipeline, ..} = run_pipeline(&reset_stub(), mem);
 
     assert_eq_hex!(pipeline.regs.regs[1], 0x20);
     assert_eq_hex!(pipeline.regs.regs[9], 0xef);
+}
+
+#[test]
+fn store_uncached() {
+    let mut mem = HashMap::new();
+    mem.write(0x10000, "
+        lui $8, 0xc000\n ; Uncached mirror
+        li $1, 0x20\n
+        jr $ra\n
+        sw $1, 20($8)\n
+    ");
+
+    let RunResult { pipeline, mem, ..} = run_pipeline(&reset_stub(), mem);
+
+    assert_eq_hex!(pipeline.regs.regs[9], 0xef, "failed to return");
+    assert_eq_hex!(mem.get(&(0x10)), Some(&0x20), "store failed");
 }
