@@ -54,7 +54,7 @@ impl ITlb {
         //         It's theoretically possible that a JTLB lookup creates fake entries for these
         match va {
             0xffff_ffff_8000_0000..=0xffff_ffff_9fff_ffff => { // kseg0
-                return CacheTag::new_uncached(va as u32 & 0x1fff_ffff);
+                return CacheTag::new(va as u32 & 0x1fff_ffff);
             }
             0xffff_ffff_a000_0000..=0xffff_ffff_bfff_ffff => { // kseg1
                 return CacheTag::new_uncached(va as u32 & 0x1fff_ffff);

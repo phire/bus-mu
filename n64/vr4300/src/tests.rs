@@ -16,6 +16,63 @@ fn i(s: &str) -> u32 {
     instructions::assemble_string(s, 0).unwrap()
 }
 
+trait ToDwords {
+    fn to_dwords(&self, addr: u64) -> Vec<u64>;
+}
+
+impl ToDwords for u32 {
+    fn to_dwords(&self, _addr: u64) -> Vec<u64> {
+        vec![*self as u64 | (*self as u64) << 32]
+    }
+}
+
+impl ToDwords for Vec<u32> {
+    fn to_dwords(&self, _addr: u64) -> Vec<u64> {
+        let mut out = vec![];
+        for i in (0..self.len() & !1).step_by(2) {
+            out.push(self[i+1] as u64 | (self[i] as u64) << 32);
+        }
+        if self.len() % 2 != 0 {
+            out.push((self[self.len() - 1] as u64) << 32);
+        }
+        out
+    }
+}
+
+impl ToDwords for u64 {
+    fn to_dwords(&self, _addr: u64) -> Vec<u64> {
+        vec![*self]
+    }
+}
+
+impl ToDwords for &str {
+    fn to_dwords(&self, addr: u64) -> Vec<u64> {
+        let insts = self
+          .split('\n')
+          .map(|s| s.split(';').next().unwrap() )
+          .map(str::trim)
+          .filter(|s| !s.is_empty())
+          .enumerate()
+          .map(|(i, s)| instructions::assemble_string(s, addr + (i as u64) * 4).unwrap() )
+          .collect::<Vec<_>>();
+
+        insts.to_dwords(addr)
+    }
+}
+
+trait MemoryWriter {
+    fn write(&mut self, addr: u32, data: impl ToDwords);
+}
+
+impl MemoryWriter for HashMap<u32, u64> {
+    fn write(&mut self, addr: u32, data: impl ToDwords) {
+        let dwords = data.to_dwords(addr as u64);
+        for (i, dword) in dwords.iter().enumerate() {
+            self.insert(addr + (i as u32) * 8, *dword);
+        }
+    }
+}
+
 fn run_pipeline(insts: &[u32], data: HashMap<u32, u64>) -> Pipeline {
     let mut pipeline = pipeline::create();
     let mut icache = ICache::new();
@@ -48,6 +105,16 @@ fn run_pipeline(insts: &[u32], data: HashMap<u32, u64>) -> Pipeline {
             Err(ExitReason::Mem(MemoryReq::UncachedDataReadWord(addr))) => {
                 let val = *data.get(&(addr & !0x7)).unwrap_or(&0);
                 pipeline.uncached_data_responce(Some(val), 1);
+            }
+            Err(ExitReason::Mem(MemoryReq::ICacheFill(addr))) => {
+                assert!(addr & 0x1f == 0, "Address must be 32-byte aligned");
+                let data = [
+                    *data.get(&addr).unwrap_or(&0),
+                    *data.get(&(addr + 8)).unwrap_or(&0),
+                    *data.get(&(addr + 16)).unwrap_or(&0),
+                    *data.get(&(addr + 24)).unwrap_or(&0),
+                ];
+                pipeline.icache_fill_responce(data, &mut icache);
             }
             Err(e) => panic!("Unexpected exit reason: {:?}", e),
         }
@@ -116,9 +183,9 @@ fn load_interlock() {
         0, 0, 0, 0,
     ];
 
-
     let mut mem = HashMap::new();
     mem.insert(0, 0x0000_0f00_0000_0000);
+    mem.write(0, 0xf00u32);
 
     let pipeline = run_pipeline(&code, mem);
 
@@ -138,11 +205,38 @@ fn load_cached() {
     ];
 
     let mut mem = HashMap::new();
-    mem.insert(0, 0x1234_5678_9abc_def0);
+    mem.write(0, 0x1234_5678_9abc_def0_u64);
 
 
     let pipeline = run_pipeline(&code, mem);
 
     assert_eq_hex!(pipeline.regs.regs[1] as u32, 0x9abc_def0);
     assert_eq_hex!(pipeline.regs.regs[2] as u32, 0x1234_5678);
+}
+
+#[test]
+fn execute_cached() {
+    let code = [
+        i("lui $8, 0x8001"),
+        i("jalr $8"),
+        i("nop"),
+        i("li $9, 0xef"),
+        0, 0, 0, 0,
+    ];
+
+    let mut mem = HashMap::new();
+    mem.write(0x10000, "
+        li $1, 0x20\n
+        nop\n
+        nop\n
+        nop\n
+        nop\n
+        jr $ra\n
+        nop\n
+    ");
+
+    let pipeline = run_pipeline(&code, mem);
+
+    assert_eq_hex!(pipeline.regs.regs[1], 0x20);
+    assert_eq_hex!(pipeline.regs.regs[9], 0xef);
 }

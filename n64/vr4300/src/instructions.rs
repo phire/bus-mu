@@ -236,9 +236,72 @@ impl Instruction {
     }
 }
 
+
+fn parse_gpr(arg: &str) -> Result<u8, String> {
+    for (i, name) in MIPS_REG_NAMES.iter().enumerate() {
+        if name.eq_ignore_ascii_case(arg) {
+            return Ok(i as u8);
+        }
+    }
+    if let Some(stripped) = arg.strip_prefix('$') {
+        if let Ok(reg) = stripped.parse::<u8>() {
+            if reg < 32 {
+                return Ok(reg);
+            }
+        }
+    }
+    Err(format!("Invalid GPR: {}", arg))
+}
+
+fn parse_fpr(arg: &str) -> Result<u8, String> {
+    if let Some(stripped) = arg.strip_prefix('$') {
+        if let Ok(reg) = stripped.parse::<u8>() {
+            if reg < 32 {
+                return Ok(reg);
+            }
+        }
+    }
+    Err(format!("Invalid FPR: {}", arg))
+}
+fn parse_cop0(arg: &str) -> Result<u8, String> {
+    for (i, name) in COP0_REG_NAMES.iter().enumerate() {
+        if name.eq_ignore_ascii_case(arg) {
+            return Ok(i as u8);
+        }
+    }
+    Err(format!("Invalid COP0 register: {}", arg))
+}
+fn parse_imm<const BITS: usize>(arg: &str) -> Result<i32, String> {
+    let val: u32 = if let Some(stripped) = arg.strip_prefix("0x") {
+        u32::from_str_radix(stripped, 16).map_err(|_| format!("Invalid immediate: {}", arg))?
+    } else {
+        arg.parse().map_err(|_| format!("Invalid immediate: {}", arg))?
+    };
+    if val >= (1u32 << BITS) {
+        return Err(format!("Immediate out of range for {} bits: {}", BITS, arg));
+    }
+    Ok(val as i32)
+}
+fn parse_imm_signed(arg: &str) -> Result<u16, String> {
+    Ok(if let Some(stripped) = arg.strip_prefix("0x") {
+        u16::from_str_radix(stripped, 16).map_err(|_| format!("Invalid signed immediate: {}", arg))?
+    } else {
+        arg.parse::<i16>().map_err(|_| format!("Invalid signed immediate: {}", arg))? as u16
+    })
+}
+
 pub fn assemble(mnenomic: &str, args: &[&str], _address:u64) -> Result<u32, String> {
-    let Some((info, opcode)) = ASSEMBLY_LOOKUP.get(&mnenomic.to_lowercase()) else {
-        return Err(format!("Unknown mnemonic: {}", mnenomic));
+    let mnenomic = mnenomic.to_lowercase();
+    let (info, opcode) = match ASSEMBLY_LOOKUP.get(&mnenomic) {
+        Some(&(info, opcode)) => (info, opcode),
+        None => {
+            match mnenomic.as_str() {
+                "nop" => return Ok(0),
+                "move" => return assemble("or", &[args[0], args[1], "$zero"], _address),
+                "li" => return assemble("addiu", &[args[0], "$zero", args[1]], _address),
+                _ => return Err(format!("Unknown mnemonic: {}", mnenomic)),
+            }
+        }
     };
 
     let form = match info {
@@ -246,59 +309,6 @@ pub fn assemble(mnenomic: &str, args: &[&str], _address:u64) -> Result<u32, Stri
         InstructionInfo::Unimplemented(_, _) => return Err(format!("Cannot assemble unimplemented instruction: {}", mnenomic)),
         _ => unreachable!("Unexpected instruction info for assembling: {}", mnenomic),
     };
-
-    fn parse_gpr(arg: &str) -> Result<u8, String> {
-        for (i, name) in MIPS_REG_NAMES.iter().enumerate() {
-            if name.eq_ignore_ascii_case(arg) {
-                return Ok(i as u8);
-            }
-        }
-        if let Some(stripped) = arg.strip_prefix('$') {
-            if let Ok(reg) = stripped.parse::<u8>() {
-                if reg < 32 {
-                    return Ok(reg);
-                }
-            }
-        }
-        Err(format!("Invalid GPR: {}", arg))
-    }
-
-    fn parse_fpr(arg: &str) -> Result<u8, String> {
-        if let Some(stripped) = arg.strip_prefix('$') {
-            if let Ok(reg) = stripped.parse::<u8>() {
-                if reg < 32 {
-                    return Ok(reg);
-                }
-            }
-        }
-        Err(format!("Invalid FPR: {}", arg))
-    }
-    fn parse_cop0(arg: &str) -> Result<u8, String> {
-        for (i, name) in COP0_REG_NAMES.iter().enumerate() {
-            if name.eq_ignore_ascii_case(arg) {
-                return Ok(i as u8);
-            }
-        }
-        Err(format!("Invalid COP0 register: {}", arg))
-    }
-    fn parse_imm<const BITS: usize>(arg: &str) -> Result<i32, String> {
-        let val: u32 = if let Some(stripped) = arg.strip_prefix("0x") {
-            u32::from_str_radix(stripped, 16).map_err(|_| format!("Invalid immediate: {}", arg))?
-        } else {
-            arg.parse().map_err(|_| format!("Invalid immediate: {}", arg))?
-        };
-        if val >= (1u32 << BITS) {
-            return Err(format!("Immediate out of range for {} bits: {}", BITS, arg));
-        }
-        Ok(val as i32)
-    }
-    fn parse_imm_signed(arg: &str) -> Result<u16, String> {
-        Ok(if let Some(stripped) = arg.strip_prefix("0x") {
-            u16::from_str_radix(stripped, 16).map_err(|_| format!("Invalid signed immediate: {}", arg))?
-        } else {
-            arg.parse::<i16>().map_err(|_| format!("Invalid signed immediate: {}", arg))? as u16
-        })
-    }
 
     let mut inst = RType::from_bytes(opcode.to_le_bytes());
     let mut args_iter = args.iter();
