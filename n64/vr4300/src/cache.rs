@@ -145,8 +145,8 @@ pub enum ICacheState {
 
 #[derive(Clone, PartialEq)]
 pub struct ICache {
-    tag: [CacheTag; 512],
-    data: [[u32; 8]; 512],
+    pub tag: [CacheTag; 512],
+    pub data: [[u32; 8]; 512],
 }
 
 impl ICache {
@@ -180,9 +180,9 @@ impl ICache {
 
 #[derive(Clone, PartialEq)]
 pub struct DCache {
-    data: [[u64; 2]; 512],
-    tag: [CacheTag; 512],
-    dirty: [bool; 512]
+    pub data: [[u64; 2]; 512],
+    pub tag: [CacheTag; 512],
+    pub dirty: [bool; 512]
 }
 
 impl DCache {
@@ -226,6 +226,7 @@ impl DataCacheAttempt {
 
     pub fn do_miss(self, dcache: &DCache, tlb_tag: CacheTag, size: u8, is_store: bool, value: u64, mask: ByteMask8) -> MemoryReq {
         let line = self.line as u32;
+        // PERF: TODO: Is there any good reason to not include the line in the tag?
         let physical_address = tlb_tag.tag() | ((line << 4) & 0xfff);
 
         if tlb_tag.is_uncached() {
@@ -237,7 +238,7 @@ impl DataCacheAttempt {
                 (true, _) => MemoryReq::UncachedDataWriteWord(full_physical_address, value, mask),
             }
         } else if dcache.dirty[self.line as usize] {
-            let flush_physical_address = self.tag.tag() | line;
+            let flush_physical_address = self.tag.tag() | ((line << 4) & 0xfff);
             MemoryReq::DCacheReplace(
                 physical_address,
                 flush_physical_address,

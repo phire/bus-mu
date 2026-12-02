@@ -423,7 +423,7 @@ fn run_ex_phase1(rf: &RegisterFile, ex: &mut Execute) {
                 ex.mem_mode = Some(MemMode::Store);
                 ex.mem_size = size;
                 ex.mem_mask = ByteMask8::new(size, align);
-                assert!(ex.mem_mask.size() == size as u32 * 8);
+                debug_assert!(ex.mem_mask.size() == size as u32 * 8);
                 ex.alu_out = rf.alu_b.wrapping_shl(8 * (8 - (size + align)) as u32);
             } else {
                 todo!("Misalignment exception");

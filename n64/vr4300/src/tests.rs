@@ -1,4 +1,6 @@
 
+use crate::cache::CacheTag;
+
 use super::*;
 use assert_hex::*;
 
@@ -111,8 +113,17 @@ fn run_pipeline(insts: &[u32], mut mem: HashMap<u32, u64>) -> RunResult {
                 pipeline.uncached_instruction_responce(inst | inst << 32);
             },
             Err(ExitReason::Mem(MemoryReq::DCacheFill(addr))) => {
-                assert!(addr & 0xf == 0, "Address must be 16-byte aligned");
-                let data = [*mem.get(&addr).unwrap_or(&0), *mem.get(&(addr + 8)).unwrap_or(&0)];
+                assert_eq!(addr & 0xf, 0, "Address must be 16-byte aligned");
+                let data = [*mem.open(addr), *mem.open(addr + 8)];
+                pipeline.dcache_fill_responce( data, 4, &mut dcache);
+            },
+            Err(ExitReason::Mem(MemoryReq::DCacheReplace(addr, old_addr, old_data))) => {
+                assert!(addr != old_addr, "New address must not be the same as the old address");
+                assert_eq!(old_addr & 0xf, 0, "Old address must be 16-byte aligned");
+                [*mem.open(old_addr), *mem.open(old_addr + 8)] = old_data;
+
+                assert_eq!(addr & 0xf, 0, "Address must be 16-byte aligned");
+                let data = [*mem.open(addr), *mem.open(addr + 8)];
                 pipeline.dcache_fill_responce( data, 4, &mut dcache);
             },
             Err(ExitReason::Mem(MemoryReq::UncachedDataReadWord(addr))) => {
@@ -125,12 +136,12 @@ fn run_pipeline(insts: &[u32], mut mem: HashMap<u32, u64>) -> RunResult {
                 pipeline.uncached_data_responce(None, 2);
             },
             Err(ExitReason::Mem(MemoryReq::UncachedDataWriteWord(addr, val, mask))) => {
-                assert!(addr & 0x3 == 0, "Address must be 4-byte aligned");
+                assert_eq!(addr & 0x3, 0, "Address must be 4-byte aligned");
                 mask.masked_insert(mem.open(addr & !0x7), val);
                 pipeline.uncached_data_responce(None, 1);
             },
             Err(ExitReason::Mem(MemoryReq::ICacheFill(addr))) => {
-                assert!(addr & 0x1f == 0, "Address must be 32-byte aligned");
+                assert_eq!(addr & 0x1f, 0, "Address must be 32-byte aligned");
                 let data = [
                     *mem.open(addr),
                     *mem.open(addr + 8),
@@ -269,10 +280,11 @@ fn execute_cached() {
         nop\n
     ");
 
-    let RunResult { pipeline, ..} = run_pipeline(&reset_stub(), mem);
+    let RunResult { pipeline, icache, ..} = run_pipeline(&reset_stub(), mem);
 
     assert_eq_hex!(pipeline.regs.regs[1], 0x20);
     assert_eq_hex!(pipeline.regs.regs[9], 0xef);
+    assert_eq!(icache.tag[0], CacheTag::new(0x1_0000), "ICache tag mismatch");
 }
 
 #[test]
@@ -289,4 +301,26 @@ fn store_uncached() {
 
     assert_eq_hex!(pipeline.regs.regs[9], 0xef, "failed to return");
     assert_eq_hex!(mem.get(&(0x10)), Some(&0x20), "store failed");
+}
+
+#[test]
+fn store_cached() {
+    let mut mem = HashMap::new();
+    mem.write(0x10000, "
+        lui $8, 0x8000\n ; Cached mirror
+        li $1, 0x20\n
+        sw $1, 0x1014($8)\n
+        sw $1, 0x40($8)\n
+        jr $ra\n
+        lw $0, 0x3010($8)\n ; This should trigger a cache write-back
+    ");
+
+    let RunResult { pipeline, mem, dcache, ..} = run_pipeline(&reset_stub(), mem);
+
+    assert_eq_hex!(pipeline.regs.regs[9], 0xef, "failed to return");
+    assert_eq_hex!(mem.get(&(0x1010)), Some(&0x20), "store failed");
+    assert_eq!(dcache.dirty[4], true, "Line 4 should be dirty due to store");
+    assert_eq!(dcache.tag[4], CacheTag::new(0x0000_0040), "Line 4 tag mismatch");
+    assert_eq_hex!(dcache.dirty[0x101], false, "Line 257 should be clean after write-back");
+    assert_eq_hex!(dcache.tag[0x101], CacheTag::new(0x0000_3010), "Line 257 tag mismatch");
 }

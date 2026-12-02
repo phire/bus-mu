@@ -1,6 +1,8 @@
 use core::fmt;
 use std::ops::BitAnd;
 
+// PERF: This only has 8 bits of state, but we store it as a full 64-bit byte mask
+//       since thats how big a cpu register is anyway, and it's the format we need.
 #[derive(Copy, Clone, PartialEq)]
 pub struct ByteMask8 {
     mask: u64,
